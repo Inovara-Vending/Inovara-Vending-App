@@ -12,7 +12,7 @@ void main() {
   runApp(const InovaraVendingApp());
 }
 
-const String kioskVersion = '2.0.0';
+const String kioskVersion = '2.0.1';
 
 enum KioskStep { splash, sleep, ad, cups, payment, waiting, done }
 
@@ -97,7 +97,12 @@ class _HomePageState extends State<HomePage> {
       await _link.send(OrangeCommands.queryStatus());
     } on Exception catch (error) {
       if (mounted) {
-        setState(() => _status = error.toString());
+        final text = error.toString();
+        setState(() {
+          _status = text.contains('MissingPluginException')
+              ? 'التطبيق مش قادر يفتح منفذ الماكينة'
+              : text;
+        });
       }
     }
   }

@@ -60,10 +60,21 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName("release")
+            // The tablet is Android 5. R8 class merging drops the serial MethodChannel.
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 }
 
 flutter {
     source = "../.."
+}
+
+// The Flutter plugin turns shrinking on after this file is read. Force it off.
+afterEvaluate {
+    extensions.findByType(com.android.build.gradle.AppExtension::class.java)?.buildTypes?.findByName("release")?.apply {
+        isMinifyEnabled = false
+        isShrinkResources = false
+    }
 }

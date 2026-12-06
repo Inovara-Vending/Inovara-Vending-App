@@ -47,10 +47,21 @@ class SerialLink {
     } on MissingPluginException {
       _subscription = null;
     }
-    final error = await _methods.invokeMethod<String>('open', <String, Object>{
-      'path': path,
-      'baud': 115200,
-    });
+    String? error;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        error = await _methods.invokeMethod<String>('open', <String, Object>{
+          'path': path,
+          'baud': 115200,
+        });
+        break;
+      } on MissingPluginException {
+        if (attempt == 1) {
+          rethrow;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      }
+    }
     if (error != null && error.isNotEmpty) {
       throw SerialException(error);
     }

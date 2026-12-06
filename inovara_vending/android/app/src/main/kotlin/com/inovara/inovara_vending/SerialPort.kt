@@ -1,0 +1,82 @@
+package com.inovara.inovara_vending
+
+import java.io.File
+import java.io.FileDescriptor
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
+
+internal object SerialPort {
+    init {
+        System.loadLibrary("serial_port")
+    }
+
+    external fun open(path: String, baudrate: Int): FileDescriptor?
+    external fun lastError(): String
+    external fun closeNative(fd: Int)
+
+    fun listPorts(): List<String> {
+        val found = File("/dev").list()?.filter { name ->
+            name.startsWith("ttyS") ||
+                name.startsWith("ttyUSB") ||
+                name.startsWith("ttyHSL") ||
+                name.startsWith("ttyAMA")
+        }?.sorted()?.map { "/dev/$it" } ?: emptyList()
+        if (found.isNotEmpty()) {
+            return found
+        }
+        return listOf("/dev/ttyS1", "/dev/ttyS3", "/dev/ttyS4")
+    }
+
+    fun allowRootAccess(path: String) {
+        val command = "chmod 666 $path /dev/ttyS0 /dev/ttyS1 /dev/ttyS2 /dev/ttyS3 /dev/ttyS4 /dev/ttyUSB0 /dev/ttyUSB1"
+        for (binary in listOf("/system/xbin/su", "/system/bin/su", "su")) {
+            if (runAsRoot(binary, command)) {
+                return
+            }
+        }
+    }
+
+    private fun runAsRoot(binary: String, command: String): Boolean {
+        if (runSu(binary, arrayOf(binary, "-c", command))) {
+            return true
+        }
+        return try {
+            val process = ProcessBuilder(binary).redirectErrorStream(true).start()
+            process.outputStream.bufferedWriter().use { writer ->
+                writer.write(command)
+                writer.write("\nexit\n")
+                writer.flush()
+            }
+            process.waitFor(4, TimeUnit.SECONDS) && process.exitValue() == 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun runSu(binary: String, command: Array<String>): Boolean {
+        if (binary.isEmpty()) {
+            return false
+        }
+        return try {
+            val process = ProcessBuilder(*command).redirectErrorStream(true).start()
+            process.waitFor(4, TimeUnit.SECONDS) && process.exitValue() == 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
+
+internal class OpenSerial(val input: FileInputStream, val output: FileOutputStream, val fd: Int) {
+    fun close() {
+        try {
+            input.close()
+        } catch (_: Exception) {
+        }
+        try {
+            output.close()
+        } catch (_: Exception) {
+        }
+        SerialPort.closeNative(fd)
+    }
+}

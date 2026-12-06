@@ -1,0 +1,8 @@
+{
+  "priceEgp": 25,
+  "secretKey": "ضع Secret Key من لوحة Paymob",
+  "publicKey": "ضع Public Key",
+  "apiKey": "ضع API Key",
+  "integrationId": 0,
+  "currency": "EGP"
+}

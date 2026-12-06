@@ -13,7 +13,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('المس الشاشة'), findsOneWidget);
-    expect(find.text('نسخة 2.0.2'), findsOneWidget);
+    expect(find.text('نسخة 2.0.4'), findsOneWidget);
     await tester.tap(find.text('المس الشاشة'));
     await tester.pump();
 

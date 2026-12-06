@@ -20,6 +20,8 @@ class SerialBridge {
     @Volatile private var running = false
     @Volatile private var eventsActive = false
     private var eventSender: ((ByteArray) -> Unit)? = null
+    private val rxLock = Any()
+    private val rxBuffer = ArrayList<Byte>()
 
     fun attach(engine: FlutterEngine): String? {
         return try {
@@ -77,6 +79,7 @@ class SerialBridge {
                     closePort()
                     ok(true)
                 }
+                "drain" -> ok(drainBytes())
                 else -> null
             }
         } catch (error: Throwable) {
@@ -145,8 +148,16 @@ class SerialBridge {
                 val count = input.read(buffer)
                 if (count > 0) {
                     val chunk = buffer.copyOf(count)
+                    synchronized(rxLock) {
+                        for (byte in chunk) {
+                            rxBuffer.add(byte)
+                        }
+                    }
+                    // Keep a copy for EventChannel listeners, but Dart also drains
+                    // after each write so Android 5 still gets replies.
                     if (eventsActive) {
-                        mainHandler.post { eventSender?.invoke(chunk) }
+                        val copy = chunk.copyOf()
+                        mainHandler.post { eventSender?.invoke(copy) }
                     }
                 } else if (count < 0) {
                     break
@@ -157,11 +168,28 @@ class SerialBridge {
         }
     }
 
+    private fun drainBytes(): ByteArray {
+        synchronized(rxLock) {
+            if (rxBuffer.isEmpty()) {
+                return ByteArray(0)
+            }
+            val out = ByteArray(rxBuffer.size)
+            for (index in rxBuffer.indices) {
+                out[index] = rxBuffer[index]
+            }
+            rxBuffer.clear()
+            return out
+        }
+    }
+
     private fun closePort() {
         running = false
         opened?.close()
         opened = null
         reader = null
+        synchronized(rxLock) {
+            rxBuffer.clear()
+        }
     }
 
     private fun ok(value: Any?): ByteBuffer = codec.encodeSuccessEnvelope(value)!!

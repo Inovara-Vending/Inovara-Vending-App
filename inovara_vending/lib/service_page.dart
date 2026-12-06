@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -5,139 +6,423 @@ import 'package:flutter/material.dart';
 import 'machine/orange_protocol.dart';
 import 'machine/serial_link.dart';
 
-class ServicePage extends StatelessWidget {
+class ServicePage extends StatefulWidget {
   const ServicePage({super.key, required this.link});
 
   final SerialLink link;
 
-  Future<void> _send(BuildContext context, Uint8List frame) async {
-    if (!link.connected) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Connect the RS232 port first')),
-      );
+  @override
+  State<ServicePage> createState() => _ServicePageState();
+}
+
+class _ServicePageState extends State<ServicePage> {
+  StreamSubscription<String>? _logs;
+  StreamSubscription<OrangeFrame>? _frames;
+  final List<String> _history = <String>[];
+  final Map<String, String> _actionStatus = <String, String>{};
+  bool _busy = false;
+  String _banner = 'افتح المنفذ، بعدين جرب الأوامر. كل زر بيظهر حالته تحت.';
+
+  SerialLink get link => widget.link;
+
+  @override
+  void initState() {
+    super.initState();
+    _logs = link.log.listen((line) {
+      if (mounted) {
+        setState(() => _pushHistory(line));
+      }
+    });
+    _frames = link.frames.listen((frame) {
+      if (mounted) {
+        setState(() => _pushHistory('رد: ${describeFrame(frame)}'));
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _logs?.cancel();
+    _frames?.cancel();
+    super.dispose();
+  }
+
+  void _pushHistory(String line) {
+    final now = DateTime.now();
+    final stamp =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+    _history.insert(0, '$stamp  $line');
+    if (_history.length > 40) {
+      _history.removeLast();
+    }
+  }
+
+  Future<void> _runAction(String id, String label, Future<void> Function() action) async {
+    if (_busy) {
       return;
     }
+    setState(() {
+      _busy = true;
+      _actionStatus[id] = 'جاري التنفيذ...';
+      _banner = label;
+    });
     try {
-      await link.send(frame);
+      await action();
     } on Exception catch (error) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+      if (mounted) {
+        setState(() {
+          _actionStatus[id] = 'فشل: $error';
+          _banner = '$label فشل';
+          _pushHistory('$label فشل: $error');
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
       }
     }
   }
 
+  Future<void> _send(String id, String label, Uint8List frame) async {
+    await _runAction(id, label, () async {
+      if (!link.connected) {
+        setState(() {
+          _actionStatus[id] = 'المنفذ مش مفتوح';
+          _banner = 'افتح المنفذ الأول';
+        });
+        return;
+      }
+      final reply = await link.sendAndWait(frame, timeout: const Duration(seconds: 3));
+      if (!mounted) {
+        return;
+      }
+      if (reply == null) {
+        setState(() {
+          _actionStatus[id] =
+              'اتبعت — مفيش رد\nTX ${link.lastTx}\nRX ${link.lastRx.isEmpty ? "-" : link.lastRx}';
+          _banner = '$label: اتبعت، الماكينة مردّتش';
+          _pushHistory('$label: no reply  TX ${link.lastTx}');
+        });
+      } else {
+        final text = describeFrame(reply);
+        setState(() {
+          _actionStatus[id] = 'تم — $text\nTX ${link.lastTx}\nRX ${link.lastRx}';
+          _banner = '$label: $text';
+          _pushHistory('$label: $text');
+        });
+      }
+    });
+  }
+
+  Future<void> _connectPort(String port) async {
+    await _runAction('connect:$port', 'توصيل $port', () async {
+      final alive = await link.openAndProbe(port, timeout: const Duration(seconds: 3));
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        if (alive) {
+          _actionStatus['connect:$port'] = 'الماكينة رادة';
+          _actionStatus['link'] = 'متصل ورادة على $port';
+          _banner = 'الماكينة رادة على $port';
+        } else {
+          _actionStatus['connect:$port'] =
+              'المنفذ اتفتح — مفيش رد\nTX ${link.lastTx}\nRX ${link.lastRx.isEmpty ? "-" : link.lastRx}';
+          _actionStatus['link'] = 'منفذ $port مفتوح بدون رد';
+          _banner = 'المنفذ $port مفتوح، الماكينة مش رادة';
+        }
+      });
+    });
+  }
+
+  Future<void> _scanAllPorts() async {
+    await _runAction('scan', 'فحص كل المنافذ', () async {
+      final listed = await link.listPorts();
+      final ports = <String>{
+        ...listed,
+        '/dev/ttyS1',
+        '/dev/ttyS3',
+        '/dev/ttyS4',
+        '/dev/ttyUSB0',
+        '/dev/ttyUSB1',
+      }.toList();
+      final lines = <String>[];
+      String? alivePort;
+      for (final port in ports) {
+        try {
+          final alive = await link.openAndProbe(port, timeout: const Duration(seconds: 2));
+          final line = alive
+              ? '$port = رادة'
+              : '$port = مفتوح بدون رد (TX ${link.lastTx.isEmpty ? "-" : link.lastTx})';
+          lines.add(line);
+          setState(() => _actionStatus['connect:$port'] = alive ? 'الماكينة رادة' : 'مفتوح بدون رد');
+          if (alive) {
+            alivePort = port;
+            break;
+          }
+        } on Exception catch (error) {
+          lines.add('$port = فشل ($error)');
+          setState(() => _actionStatus['connect:$port'] = 'فشل: $error');
+        }
+      }
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _actionStatus['scan'] = lines.join('\n');
+        if (alivePort != null) {
+          _actionStatus['link'] = 'متصل ورادة على $alivePort';
+          _banner = 'الماكينة رادة على $alivePort';
+        } else {
+          _actionStatus['link'] = 'مفيش منفذ راد';
+          _banner = 'مفيش منفذ رجّع رد من الماكينة';
+        }
+        _pushHistory('scan:\n${lines.join('\n')}');
+      });
+    });
+  }
+
+  Future<void> _disconnect() async {
+    await _runAction('disconnect', 'قطع الاتصال', () async {
+      await link.close();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _actionStatus['disconnect'] = 'تم القطع';
+        _actionStatus['link'] = 'غير متصل';
+        _banner = 'الاتصال اتقفل';
+      });
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final linkText = _actionStatus['link'] ??
+        (link.machineAlive
+            ? 'متصل ورادة على ${link.port}'
+            : (link.connected ? 'منفذ ${link.port} مفتوح بدون رد' : 'غير متصل'));
+    final linkColor = link.machineAlive
+        ? const Color(0xFF067647)
+        : (link.connected ? const Color(0xFFB54708) : const Color(0xFFB42318));
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Machine service')),
+      appBar: AppBar(
+        title: const Text('خدمة وتجريب الماكينة'),
+        actions: <Widget>[
+          if (_busy)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+              ),
+            ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: <Widget>[
-          OutlinedButton(
-            onPressed: () => _connect(context),
-            child: const Text('Connect port'),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: linkColor.withValues(alpha: 0.12),
+              border: Border.all(color: linkColor),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(linkText, style: TextStyle(color: linkColor, fontSize: 20, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 8),
+                Text(_banner, style: const TextStyle(fontSize: 16)),
+                const SizedBox(height: 8),
+                Text('المنفذ: ${link.port ?? '-'}'),
+                Text('آخر إرسال: ${link.lastTx.isEmpty ? '-' : link.lastTx}'),
+                Text('آخر استقبال: ${link.lastRx.isEmpty ? '-' : link.lastRx}'),
+                Text('آخر إطار: ${link.lastFrame.isEmpty ? '-' : link.lastFrame}'),
+              ],
+            ),
           ),
           const SizedBox(height: 16),
-          const Text('Queries'),
+          _section('الاتصال'),
+          _bigButton('فحص كل المنافذ تلقائي', _busy ? null : _scanAllPorts),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
+            runSpacing: 8,
             children: <Widget>[
-              _chip(context, 'Status', OrangeCommands.queryStatus()),
-              _chip(context, 'Order', OrangeCommands.queryOrder()),
-              _chip(context, 'Temperature', OrangeCommands.queryTemperature()),
-              _chip(context, 'Position', OrangeCommands.queryPosition()),
-              _chip(context, 'Oranges per cup', OrangeCommands.queryOrangesPerCup()),
-              _chip(context, 'Warnings', OrangeCommands.queryWarnings()),
+              for (final port in const <String>['/dev/ttyS1', '/dev/ttyS3', '/dev/ttyS4', '/dev/ttyUSB0'])
+                _statusButton(
+                  id: 'connect:$port',
+                  label: port,
+                  onPressed: _busy ? null : () => _connectPort(port),
+                ),
+              _statusButton(
+                id: 'disconnect',
+                label: 'قطع الاتصال',
+                onPressed: _busy ? null : _disconnect,
+              ),
             ],
           ),
-          const SizedBox(height: 16),
-          const Text('Order'),
+          const SizedBox(height: 20),
+          _section('استعلامات — لازم يظهر رد'),
           Wrap(
             spacing: 8,
+            runSpacing: 8,
             children: <Widget>[
-              _chip(context, 'Make 1 cup', OrangeCommands.order(1)),
-              _chip(context, 'Make 2 cups', OrangeCommands.order(2)),
-              _chip(context, 'Cancel', OrangeCommands.cancelOrder()),
-              _chip(context, 'Stop now', OrangeCommands.stopNow()),
+              _cmd('status', 'حالة عامة', OrangeCommands.queryStatus()),
+              _cmd('orderStatus', 'حالة الطلب', OrangeCommands.queryOrder()),
+              _cmd('temp', 'الحرارة', OrangeCommands.queryTemperature()),
+              _cmd('pos', 'الموضع', OrangeCommands.queryPosition()),
+              _cmd('oranges', 'برتقال/كوب', OrangeCommands.queryOrangesPerCup()),
+              _cmd('warn', 'تحذيرات', OrangeCommands.queryWarnings()),
             ],
           ),
-          const SizedBox(height: 16),
-          const Text('Debug actuators. Each button turns that output on.'),
+          const SizedBox(height: 20),
+          _section('الطلب'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              _cmd('order1', 'اطلب كوب واحد', OrangeCommands.order(1)),
+              _cmd('order2', 'اطلب كوبين', OrangeCommands.order(2)),
+              _cmd('order3', 'اطلب 3 أكواب', OrangeCommands.order(3)),
+              _cmd('cancel', 'إلغاء الطلب', OrangeCommands.cancelOrder()),
+              _cmd('stop', 'إيقاف فوري', OrangeCommands.stopNow()),
+            ],
+          ),
+          const SizedBox(height: 20),
+          _section('تجريب المخارج — تشغيل'),
+          Text(_actionStatus['debugHint'] ?? 'كل زر بيشغل خرج. بعده دور على حركة الماكينة.'),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: <Widget>[
               for (final entry in debugActions.entries)
-                _chip(context, entry.value, OrangeCommands.debug(entry.key, true)),
+                _cmd('dbgOn:${entry.key}', '${entry.value} تشغيل', OrangeCommands.debug(entry.key, true)),
             ],
           ),
-          const SizedBox(height: 8),
-          OutlinedButton(
-            onPressed: () => _send(context, OrangeCommands.debug(0x09, false)),
-            child: const Text('Turn all debug sample off (initialize disable)'),
-          ),
           const SizedBox(height: 16),
-          const Text(
-            'Parameter times use the factory unit of 10 ms. '
-            'These buttons send the documented parameter ids with the values shown.',
+          _section('تجريب المخارج — إيقاف'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final entry in debugActions.entries)
+                _cmd('dbgOff:${entry.key}', '${entry.value} إيقاف', OrangeCommands.debug(entry.key, false)),
+              _cmd('dbgOffAll', 'إيقاف التهيئة/التجريبي', OrangeCommands.debug(0x09, false)),
+            ],
           ),
-          _param(context, 'Level mode, 8 oranges', 0x01, 0, 8, 0),
-          _param(context, 'Count mode, 8 oranges', 0x01, 1, 8, 0),
-          _param(context, 'Enable lid drop', 0x07, 1, 0, 0),
-          _param(context, 'Enable pickup door', 0x08, 1, 0, 0),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _connect(BuildContext context) async {
-    final ports = await link.listPorts();
-    if (!context.mounted) {
-      return;
-    }
-    final selected = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: const Text('RS232 port'),
-        children: <Widget>[
-          for (final port in (ports.isEmpty ? const <String>['/dev/ttyS1'] : ports))
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, port),
-              child: Text(port),
+          const SizedBox(height: 20),
+          _section('إعدادات سريعة'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              _cmd('pLevel', 'وضع مستوى، 8 برتقالات', OrangeCommands.setParameter(0x01, 0, 8, 0)),
+              _cmd('pCount', 'وضع عد، 8 برتقالات', OrangeCommands.setParameter(0x01, 1, 8, 0)),
+              _cmd('pLid', 'تفعيل غطاء', OrangeCommands.setParameter(0x07, 1, 0, 0)),
+              _cmd('pDoor', 'تفعيل باب الاستلام', OrangeCommands.setParameter(0x08, 1, 0, 0)),
+            ],
+          ),
+          const SizedBox(height: 20),
+          _section('سجل الأوامر'),
+          Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(minHeight: 160),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF1F1F1F),
+              borderRadius: BorderRadius.circular(12),
             ),
+            child: Text(
+              _history.isEmpty ? 'لسه مفيش أوامر' : _history.join('\n'),
+              style: const TextStyle(color: Colors.white, fontFamily: 'monospace', fontSize: 13, height: 1.35),
+            ),
+          ),
+          const SizedBox(height: 24),
         ],
       ),
     );
-    if (selected == null) {
-      return;
-    }
-    try {
-      await link.open(selected);
-      await link.send(OrangeCommands.queryStatus());
-    } on Exception catch (error) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
-      }
-    }
   }
 
-  Widget _chip(BuildContext context, String label, Uint8List frame) {
+  Widget _section(String title) {
     return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: OutlinedButton(
-        onPressed: () => _send(context, frame),
-        child: Text(label),
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+    );
+  }
+
+  Widget _bigButton(String label, VoidCallback? onPressed) {
+    return SizedBox(
+      width: double.infinity,
+      child: FilledButton(onPressed: onPressed, child: Text(label)),
+    );
+  }
+
+  Widget _cmd(String id, String label, Uint8List frame) {
+    return _statusButton(
+      id: id,
+      label: label,
+      onPressed: _busy ? null : () => _send(id, label, frame),
+    );
+  }
+
+  Widget _statusButton({
+    required String id,
+    required String label,
+    required VoidCallback? onPressed,
+  }) {
+    final status = _actionStatus[id];
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 160, maxWidth: 280),
+      child: Material(
+        color: Colors.white,
+        elevation: 1,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(label, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                const SizedBox(height: 6),
+                Text(
+                  status ?? 'جاهز',
+                  style: TextStyle(
+                    color: _statusColor(status),
+                    fontSize: 12,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
 
-  Widget _param(BuildContext context, String label, int id, int a, int b, int c) {
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: TextButton(
-        onPressed: () => _send(context, OrangeCommands.setParameter(id, a, b, c)),
-        child: Text(label),
-      ),
-    );
+  Color _statusColor(String? status) {
+    if (status == null || status == 'جاهز') {
+      return const Color(0xFF667085);
+    }
+    if (status.contains('تم') || status.contains('رادة')) {
+      return const Color(0xFF067647);
+    }
+    if (status.contains('فشل') || status.contains('مش مفتوح')) {
+      return const Color(0xFFB42318);
+    }
+    if (status.contains('مفيش رد') || status.contains('بدون رد') || status.contains('جاري')) {
+      return const Color(0xFFB54708);
+    }
+    return const Color(0xFF344054);
   }
 }

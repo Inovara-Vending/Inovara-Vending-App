@@ -12,7 +12,7 @@ void main() {
   runApp(const InovaraVendingApp());
 }
 
-const String kioskVersion = '2.0.2';
+const String kioskVersion = '2.0.4';
 
 enum KioskStep { splash, sleep, ad, cups, payment, waiting, done }
 
@@ -46,7 +46,6 @@ class _HomePageState extends State<HomePage> {
   StreamSubscription<String>? _logs;
   Timer? _timer;
   String _status = 'جاري الاتصال بالماكينة';
-  final String _port = '/dev/ttyS1';
   MachineConfig? _config;
   KioskStep _step = KioskStep.splash;
   int _cups = 1;
@@ -85,20 +84,44 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _connectDefault() async {
-    try {
-      await _link.open(_port);
-      if (!mounted) {
-        return;
+    final listed = await _link.listPorts();
+    final ports = <String>{
+      ...listed,
+      '/dev/ttyS1',
+      '/dev/ttyS3',
+      '/dev/ttyS4',
+    }.toList();
+    String? openedWithoutReply;
+    for (final port in ports) {
+      try {
+        final alive = await _link.openAndProbe(port);
+        if (!mounted) {
+          return;
+        }
+        if (alive) {
+          setState(() {
+            _status = 'الماكينة جاهزة على $port';
+            _fault = false;
+          });
+          return;
+        }
+        openedWithoutReply ??= port;
+      } on Exception catch (error) {
+        if (mounted) {
+          setState(() => _status = '$port: $error');
+        }
       }
+    }
+    if (!mounted) {
+      return;
+    }
+    if (openedWithoutReply != null) {
       setState(() {
-        _status = 'الماكينة جاهزة';
+        _status = 'المنفذ $openedWithoutReply مفتوح — الماكينة مش رادة';
         _fault = false;
       });
-      await _link.send(OrangeCommands.queryStatus());
-    } on Exception catch (error) {
-      if (mounted) {
-        setState(() => _status = error.toString());
-      }
+    } else if (_status.startsWith('جاري')) {
+      setState(() => _status = 'مفيش منفذ اتفتح');
     }
   }
 
@@ -167,6 +190,9 @@ class _HomePageState extends State<HomePage> {
     if (!_link.connected) {
       return 'غير متصل';
     }
+    if (!_link.machineAlive) {
+      return 'منفذ مفتوح — بدون رد';
+    }
     if (_fault) {
       return 'متصل — يوجد عطل';
     }
@@ -176,6 +202,9 @@ class _HomePageState extends State<HomePage> {
   Color get _healthColor {
     if (!_link.connected) {
       return const Color(0xFFB42318);
+    }
+    if (!_link.machineAlive) {
+      return const Color(0xFFB54708);
     }
     if (_fault) {
       return const Color(0xFFB54708);

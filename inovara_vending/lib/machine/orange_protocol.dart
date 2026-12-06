@@ -54,6 +54,8 @@ int crc16Modbus(List<int> bytes) {
 class FrameParser {
   final List<int> _buffer = <int>[];
 
+  void clear() => _buffer.clear();
+
   List<OrangeFrame> add(List<int> bytes) {
     _buffer.addAll(bytes);
     final frames = <OrangeFrame>[];
@@ -174,22 +176,22 @@ const Map<int, String> positions = <int, String>{
 };
 
 const Map<int, String> debugActions = <int, String>{
-  0x01: 'Turntable',
-  0x02: 'Drop cup',
-  0x03: 'Drop lid',
-  0x04: 'Long slot',
-  0x05: 'Short slot',
-  0x06: 'Juicer motor',
-  0x07: 'Hopper',
-  0x08: 'Pickup door',
-  0x09: 'Initialize',
-  0x0A: 'Read sensors',
-  0x0B: 'Electronic lock',
-  0x0C: 'Manual clean',
-  0x0D: 'Juice level motor',
-  0x0E: 'Lid press motor',
-  0x0F: 'Pulp filter motor',
-  0x10: 'Auto clean',
+  0x01: 'القرص الدوار',
+  0x02: 'إنزال كوب',
+  0x03: 'إنزال غطاء',
+  0x04: 'المسار الطويل',
+  0x05: 'المسار القصير',
+  0x06: 'موتور العصارة',
+  0x07: 'الهوبر',
+  0x08: 'باب الاستلام',
+  0x09: 'تهيئة',
+  0x0A: 'قراءة الحساسات',
+  0x0B: 'القفل الإلكتروني',
+  0x0C: 'تنظيف يدوي',
+  0x0D: 'موتور مستوى العصير',
+  0x0E: 'موتور ضغط الغطاء',
+  0x0F: 'موتور فلتر اللب',
+  0x10: 'تنظيف تلقائي',
 };
 
 String describeFrame(OrangeFrame frame) {

@@ -3,64 +3,121 @@ package com.inovara.inovara_vending
 import android.os.Handler
 import android.os.Looper
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.EventChannel
-import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.StandardMethodCodec
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.nio.ByteBuffer
 
 class SerialBridge {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val codec = StandardMethodCodec.INSTANCE
     private var opened: OpenSerial? = null
     private var reader: Thread? = null
     @Volatile private var running = false
-    private var events: EventChannel.EventSink? = null
+    @Volatile private var eventsActive = false
+    private var eventSender: ((ByteArray) -> Unit)? = null
 
-    fun attach(engine: FlutterEngine) {
-        MethodChannel(engine.dartExecutor.binaryMessenger, METHOD)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "listPorts" -> result.success(SerialPort.listPorts())
-                    "open" -> {
-                        val path = call.argument<String>("path") ?: "/dev/ttyS1"
-                        val baud = call.argument<Int>("baud") ?: 115200
-                        result.success(openPort(path, baud))
-                    }
-                    "write" -> {
-                        val data = call.argument<ByteArray>("data")
-                        if (data == null) {
-                            result.error("bad-args", "Missing data", null)
-                        } else {
-                            result.success(writePort(data))
-                        }
-                    }
-                    "close" -> {
-                        closePort()
-                        result.success(true)
-                    }
-                    else -> result.notImplemented()
-                }
+    fun attach(engine: FlutterEngine): String? {
+        return try {
+            val dartMessenger = dartMessenger(engine)
+            val setHandler = method(dartMessenger, "setMessageHandler", 2)
+            val send = method(dartMessenger, "send", 2)
+            eventSender = { chunk ->
+                send.invoke(dartMessenger, EVENTS, ok(chunk))
             }
-        EventChannel(engine.dartExecutor.binaryMessenger, EVENTS)
-            .setStreamHandler(object : EventChannel.StreamHandler {
-                override fun onListen(arguments: Any?, sink: EventChannel.EventSink) {
-                    events = sink
-                }
+            setHandler.invoke(dartMessenger, METHOD, methodHandler())
+            setHandler.invoke(dartMessenger, EVENTS, eventHandler())
+            null
+        } catch (error: Throwable) {
+            error.toString()
+        }
+    }
 
-                override fun onCancel(arguments: Any?) {
-                    events = null
+    private fun methodHandler(): BinaryMessenger.BinaryMessageHandler {
+        return BinaryMessenger.BinaryMessageHandler { message, reply ->
+            if (message == null) {
+                reply.reply(null)
+                return@BinaryMessageHandler
+            }
+            val call = try {
+                codec.decodeMethodCall(message)
+            } catch (error: Throwable) {
+                reply.reply(fail("bad-call", error.message, null))
+                return@BinaryMessageHandler
+            }
+            when (val encoded = handle(call)) {
+                null -> reply.reply(null)
+                else -> reply.reply(encoded)
+            }
+        }
+    }
+
+    private fun handle(call: MethodCall): ByteBuffer? {
+        return try {
+            when (call.method) {
+                "listPorts" -> ok(SerialPort.listPorts())
+                "open" -> {
+                    val path = call.argument<String>("path") ?: "/dev/ttyS1"
+                    val baud = call.argument<Int>("baud") ?: 115200
+                    ok(openPort(path, baud))
                 }
-            })
+                "write" -> {
+                    val data = call.argument<ByteArray>("data")
+                    if (data == null) {
+                        fail("bad-args", "Missing data", null)
+                    } else {
+                        ok(writePort(data))
+                    }
+                }
+                "close" -> {
+                    closePort()
+                    ok(true)
+                }
+                else -> null
+            }
+        } catch (error: Throwable) {
+            fail("serial", error.toString(), null)
+        }
+    }
+
+    private fun eventHandler(): BinaryMessenger.BinaryMessageHandler {
+        return BinaryMessenger.BinaryMessageHandler { message, reply ->
+            if (message == null) {
+                reply.reply(null)
+                return@BinaryMessageHandler
+            }
+            val call = try {
+                codec.decodeMethodCall(message)
+            } catch (error: Throwable) {
+                reply.reply(fail("bad-call", error.message, null))
+                return@BinaryMessageHandler
+            }
+            when (call.method) {
+                "listen" -> {
+                    eventsActive = true
+                    reply.reply(ok(null))
+                }
+                "cancel" -> {
+                    eventsActive = false
+                    reply.reply(ok(null))
+                }
+                else -> reply.reply(null)
+            }
+        }
     }
 
     private fun openPort(path: String, baud: Int): String? {
         closePort()
-        var descriptor = SerialPort.open(path, baud)
+        var descriptor = SerialPort.openPort(path, baud)
         if (descriptor == null) {
             SerialPort.allowRootAccess(path)
-            descriptor = SerialPort.open(path, baud)
+            descriptor = SerialPort.openPort(path, baud)
         }
-        val openedDescriptor = descriptor ?: return SerialPort.lastError().ifEmpty { "Cannot open $path" }
+        val openedDescriptor = descriptor ?: return SerialPort.readError().ifEmpty { "Cannot open $path" }
         val fd = descriptorField.getInt(openedDescriptor)
         val input = FileInputStream(openedDescriptor)
         val output = FileOutputStream(openedDescriptor)
@@ -88,14 +145,13 @@ class SerialBridge {
                 val count = input.read(buffer)
                 if (count > 0) {
                     val chunk = buffer.copyOf(count)
-                    mainHandler.post { events?.success(chunk) }
+                    if (eventsActive) {
+                        mainHandler.post { eventSender?.invoke(chunk) }
+                    }
                 } else if (count < 0) {
                     break
                 }
             } catch (_: Exception) {
-                if (running) {
-                    mainHandler.post { events?.error("read", "Serial read failed", null) }
-                }
                 break
             }
         }
@@ -108,10 +164,30 @@ class SerialBridge {
         reader = null
     }
 
+    private fun ok(value: Any?): ByteBuffer = codec.encodeSuccessEnvelope(value)!!
+
+    private fun fail(code: String, message: String?, details: Any?): ByteBuffer {
+        return codec.encodeErrorEnvelope(code, message, details)!!
+    }
+
     companion object {
         const val METHOD = "com.inovara.vending/serial"
         const val EVENTS = "com.inovara.vending/serial-events"
         private val descriptorField: Field =
-            java.io.FileDescriptor::class.java.getDeclaredField("descriptor")
+            java.io.FileDescriptor::class.java.getDeclaredField("descriptor").apply {
+                isAccessible = true
+            }
+
+        private fun dartMessenger(engine: FlutterEngine): Any {
+            val field = engine.dartExecutor.javaClass.getDeclaredField("dartMessenger")
+            field.isAccessible = true
+            return field.get(engine.dartExecutor)
+        }
+
+        private fun method(target: Any, name: String, arity: Int): Method {
+            return target.javaClass.methods.first { candidate ->
+                candidate.name == name && candidate.parameterTypes.size == arity
+            }
+        }
     }
 }

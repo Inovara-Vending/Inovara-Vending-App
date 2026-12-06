@@ -4,15 +4,29 @@ import java.io.File
 import java.io.FileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.util.concurrent.TimeUnit
 
 internal object SerialPort {
-    init {
-        System.loadLibrary("serial_port")
+    private var loaded = false
+
+    fun openPort(path: String, baudrate: Int): FileDescriptor? {
+        ensureLibrary()
+        return open(path, baudrate)
     }
 
-    external fun open(path: String, baudrate: Int): FileDescriptor?
-    external fun lastError(): String
+    fun readError(): String {
+        ensureLibrary()
+        return lastError()
+    }
+
+    private fun ensureLibrary() {
+        if (!loaded) {
+            System.loadLibrary("serial_port")
+            loaded = true
+        }
+    }
+
+    private external fun open(path: String, baudrate: Int): FileDescriptor?
+    private external fun lastError(): String
     external fun closeNative(fd: Int)
 
     fun listPorts(): List<String> {
@@ -48,7 +62,7 @@ internal object SerialPort {
                 writer.write("\nexit\n")
                 writer.flush()
             }
-            process.waitFor(4, TimeUnit.SECONDS) && process.exitValue() == 0
+            waitFor(process)
         } catch (_: Exception) {
             false
         }
@@ -60,8 +74,29 @@ internal object SerialPort {
         }
         return try {
             val process = ProcessBuilder(*command).redirectErrorStream(true).start()
-            process.waitFor(4, TimeUnit.SECONDS) && process.exitValue() == 0
+            waitFor(process)
         } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun waitFor(process: Process): Boolean {
+        val waiter = Thread {
+            try {
+                process.waitFor()
+            } catch (_: InterruptedException) {
+            }
+        }
+        waiter.isDaemon = true
+        waiter.start()
+        waiter.join(4000)
+        if (waiter.isAlive) {
+            process.destroy()
+            return false
+        }
+        return try {
+            process.exitValue() == 0
+        } catch (_: IllegalThreadStateException) {
             false
         }
     }

@@ -9,7 +9,7 @@
   "cashPort": "/dev/ttyS4",
   "cashBaud": 9600,
   "cashNoteEgp": 50,
-  "cashProtocol": "auto",
+  "cashProtocol": "mdb232",
   "cashDenoms": [5, 10, 20, 50, 100, 200],
   "supportPhone": "01116392600",
   "supportEmail": "support@inovara.net",

@@ -565,8 +565,8 @@ class _PayPageState extends State<PayPage> {
           ),
           if (_cash?.port != null)
             Text(
-              _cash!.port!,
-              style: const TextStyle(fontSize: 11, color: Color(0xFF667085)),
+              '${_cash!.activeProtocol == CashProtocol.ict ? 'ICT 8E1' : 'MDB 8N1'} · ${_cash!.port} · ${_cash!.commandsSent}',
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Color(0xFF111827)),
             ),
         ],
       ),

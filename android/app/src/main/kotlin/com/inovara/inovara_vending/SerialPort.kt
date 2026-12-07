@@ -13,6 +13,44 @@ internal object SerialPort {
         return open(path, baudrate)
     }
 
+    /**
+     * The native open always leaves the UART at 8N1. ICT bill acceptors only
+     * accept 8E1, so parity has to be applied on the open descriptor or the
+     * validator never sees the enable command and will not pull a note.
+     */
+    fun applyParity(fd: Int, parity: String) {
+        try {
+            val libcore = Class.forName("libcore.io.Libcore")
+            val os = libcore.getField("os").get(null) ?: return
+            val file = FileDescriptor()
+            val field = FileDescriptor::class.java.getDeclaredField("descriptor")
+            field.isAccessible = true
+            field.setInt(file, fd)
+            val getattr = os.javaClass.methods.firstOrNull { method ->
+                method.name == "tcgetattr" && method.parameterTypes.size == 1
+            } ?: return
+            val termios = getattr.invoke(os, file) ?: return
+            val cflagField = termios.javaClass.getField("c_cflag")
+            val iflagField = termios.javaClass.getField("c_iflag")
+            var flags = (cflagField.get(termios) as Number).toInt()
+            flags = flags and PARENB.inv() and PARODD.inv()
+            when (parity.lowercase()) {
+                "even" -> flags = flags or PARENB
+                "odd" -> flags = flags or PARENB or PARODD
+            }
+            cflagField.setInt(termios, flags)
+            if (parity.lowercase() == "even" || parity.lowercase() == "odd") {
+                val input = (iflagField.get(termios) as Number).toInt() or INPCK
+                iflagField.setInt(termios, input)
+            }
+            val setattr = os.javaClass.methods.firstOrNull { method ->
+                method.name == "tcsetattr" && method.parameterTypes.size == 3
+            } ?: return
+            setattr.invoke(os, file, 0, termios)
+        } catch (_: Exception) {
+        }
+    }
+
     fun readError(): String {
         ensureLibrary()
         return lastError()
@@ -43,6 +81,11 @@ internal object SerialPort {
     }
 
     private external fun open(path: String, baudrate: Int): FileDescriptor?
+
+    // Linux generic termios bits. Same on the tablet's ARM Android.
+    private const val PARENB = 0x100
+    private const val PARODD = 0x200
+    private const val INPCK = 0x10
     private external fun lastError(): String
     external fun closeNative(fd: Int)
 

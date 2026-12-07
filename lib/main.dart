@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'app_version.dart';
 import 'cloud/cloud_sync.dart';
 import 'cloud/kiosk_screen.dart';
+import 'cloud/trusted_http.dart';
 import 'l10n/kiosk_text.dart';
 import 'machine/orange_protocol.dart';
 import 'machine/serial_link.dart';
@@ -15,9 +16,10 @@ import 'service_page.dart';
 
 export 'app_version.dart' show kioskVersion;
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  await installKioskHttp();
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   runApp(const InovaraVendingApp());
 }
 

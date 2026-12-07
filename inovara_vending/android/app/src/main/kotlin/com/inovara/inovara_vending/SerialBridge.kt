@@ -80,6 +80,10 @@ class SerialBridge {
                     ok(true)
                 }
                 "drain" -> ok(drainBytes())
+                "clearRx" -> {
+                    clearRx()
+                    ok(true)
+                }
                 else -> null
             }
         } catch (error: Throwable) {
@@ -133,11 +137,20 @@ class SerialBridge {
     private fun writePort(data: ByteArray): String? {
         val port = opened ?: return "Serial port is not open"
         return try {
+            // Drop any stale RX so the next drain only sees the reply to this write.
+            clearRx()
             port.output.write(data)
             port.output.flush()
             null
         } catch (error: Exception) {
             error.message ?: "Write failed"
+        }
+    }
+
+    private fun clearRx() {
+        opened?.let { SerialPort.flush(it.fd) }
+        synchronized(rxLock) {
+            rxBuffer.clear()
         }
     }
 

@@ -18,6 +18,23 @@ internal object SerialPort {
         return lastError()
     }
 
+    fun flush(fd: Int) {
+        // Prefer libc tcflush through reflection so we stay compatible with API 21.
+        try {
+            val libcore = Class.forName("libcore.io.Libcore")
+            val os = libcore.getField("os").get(null)
+            val method = os.javaClass.methods.firstOrNull { candidate ->
+                candidate.name == "tcflush" && candidate.parameterTypes.size == 2
+            } ?: return
+            val file = FileDescriptor()
+            val field = FileDescriptor::class.java.getDeclaredField("descriptor")
+            field.isAccessible = true
+            field.setInt(file, fd)
+            method.invoke(os, file, 2) // TCIOFLUSH = 2
+        } catch (_: Exception) {
+        }
+    }
+
     private fun ensureLibrary() {
         if (!loaded) {
             System.loadLibrary("serial_port")

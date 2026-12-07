@@ -13,7 +13,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('المس الشاشة'), findsOneWidget);
-    expect(find.text('نسخة 2.0.4'), findsOneWidget);
+    expect(find.text('نسخة 2.0.5'), findsOneWidget);
     await tester.tap(find.text('المس الشاشة'));
     await tester.pump();
 
@@ -91,6 +91,16 @@ void main() {
   test('a machine error frame is described', () {
     final encoded = OrangeFrame(0x02, const <int>[0x01]).encode();
     final parsed = FrameParser().add(encoded).single;
-    expect(describeFrame(parsed), 'Cup drop fault');
+    expect(describeFrame(parsed), 'عطل إنزال الكوب');
+  });
+
+  test('debug door frame uses action 0x08', () {
+    final frame = OrangeCommands.debug(0x08, true);
+    expect(frame[2], 0x04);
+    expect(frame[4], 0x08);
+    expect(frame[5], 0x01);
+    final parsed = FrameParser().add(frame).single;
+    expect(parsed.command, 0x04);
+    expect(parsed.data, <int>[0x08, 0x01]);
   });
 }

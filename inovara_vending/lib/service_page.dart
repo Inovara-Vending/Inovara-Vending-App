@@ -17,11 +17,10 @@ class ServicePage extends StatefulWidget {
 
 class _ServicePageState extends State<ServicePage> {
   StreamSubscription<String>? _logs;
-  StreamSubscription<OrangeFrame>? _frames;
   final List<String> _history = <String>[];
   final Map<String, String> _actionStatus = <String, String>{};
   bool _busy = false;
-  String _banner = 'افتح المنفذ، بعدين جرب الأوامر. كل زر بيظهر حالته تحت.';
+  String _banner = 'اضغط فحص المنافذ، بعدين جرب الأوامر. الحالة تحت كل زر.';
 
   SerialLink get link => widget.link;
 
@@ -33,17 +32,11 @@ class _ServicePageState extends State<ServicePage> {
         setState(() => _pushHistory(line));
       }
     });
-    _frames = link.frames.listen((frame) {
-      if (mounted) {
-        setState(() => _pushHistory('رد: ${describeFrame(frame)}'));
-      }
-    });
   }
 
   @override
   void dispose() {
     _logs?.cancel();
-    _frames?.cancel();
     super.dispose();
   }
 
@@ -52,12 +45,12 @@ class _ServicePageState extends State<ServicePage> {
     final stamp =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
     _history.insert(0, '$stamp  $line');
-    if (_history.length > 40) {
+    if (_history.length > 50) {
       _history.removeLast();
     }
   }
 
-  Future<void> _runAction(String id, String label, Future<void> Function() action) async {
+  Future<void> _run(String id, String label, Future<void> Function() action) async {
     if (_busy) {
       return;
     }
@@ -83,8 +76,19 @@ class _ServicePageState extends State<ServicePage> {
     }
   }
 
-  Future<void> _send(String id, String label, Uint8List frame) async {
-    await _runAction(id, label, () async {
+  void _applyResult(String id, String label, CommandResult result) {
+    final text = result.hasReply
+        ? 'تم — ${result.summary}\nTX ${result.txHex}\nRX ${result.rxHex}'
+        : 'اتبعت — مفيش رد جديد\nTX ${result.txHex}\nRX ${result.rxHex.isEmpty ? "-" : result.rxHex}';
+    setState(() {
+      _actionStatus[id] = text;
+      _banner = '$label: ${result.summary}';
+      _pushHistory('$label => ${result.summary} | TX ${result.txHex} | RX ${result.rxHex.isEmpty ? "-" : result.rxHex}');
+    });
+  }
+
+  Future<void> _send(String id, String label, Uint8List frame, {int? expectCommand}) async {
+    await _run(id, label, () async {
       if (!link.connected) {
         setState(() {
           _actionStatus[id] = 'المنفذ مش مفتوح';
@@ -92,42 +96,79 @@ class _ServicePageState extends State<ServicePage> {
         });
         return;
       }
-      final reply = await link.sendAndWait(frame, timeout: const Duration(seconds: 3));
-      if (!mounted) {
+      final result = await link.sendAndWait(
+        frame,
+        timeout: const Duration(seconds: 3),
+        expectCommand: expectCommand,
+      );
+      if (mounted) {
+        _applyResult(id, label, result);
+      }
+    });
+  }
+
+  Future<void> _pulse(String id, String label, int action) async {
+    await _run(id, label, () async {
+      if (!link.connected) {
+        setState(() {
+          _actionStatus[id] = 'المنفذ مش مفتوح';
+          _banner = 'افتح المنفذ الأول';
+        });
         return;
       }
-      if (reply == null) {
+      final result = await link.pulseDebug(action);
+      if (mounted) {
+        _applyResult(id, label, result);
+      }
+    });
+  }
+
+  Future<void> _testDoor() async {
+    await _run('doorTest', 'اختبار باب الاستلام', () async {
+      if (!link.connected) {
         setState(() {
-          _actionStatus[id] =
-              'اتبعت — مفيش رد\nTX ${link.lastTx}\nRX ${link.lastRx.isEmpty ? "-" : link.lastRx}';
-          _banner = '$label: اتبعت، الماكينة مردّتش';
-          _pushHistory('$label: no reply  TX ${link.lastTx}');
+          _actionStatus['doorTest'] = 'المنفذ مش مفتوح';
+          _banner = 'افتح المنفذ الأول';
         });
-      } else {
-        final text = describeFrame(reply);
-        setState(() {
-          _actionStatus[id] = 'تم — $text\nTX ${link.lastTx}\nRX ${link.lastRx}';
-          _banner = '$label: $text';
-          _pushHistory('$label: $text');
-        });
+        return;
+      }
+      final enable = await link.sendAndWait(
+        OrangeCommands.setParameter(0x08, 1, 0, 0),
+        timeout: const Duration(seconds: 3),
+        expectCommand: 0x03,
+      );
+      final pulse = await link.pulseDebug(0x08, hold: const Duration(seconds: 2));
+      final status = await link.sendAndWait(
+        OrangeCommands.queryStatus(),
+        timeout: const Duration(seconds: 3),
+      );
+      final frames = <OrangeFrame>[...enable.frames, ...pulse.frames, ...status.frames];
+      final result = CommandResult(
+        sent: true,
+        txHex: 'param+pulse+status',
+        rxHex: [enable.rxHex, pulse.rxHex, status.rxHex].where((item) => item.isNotEmpty).join(' / '),
+        frames: frames,
+        timedOut: frames.isEmpty,
+      );
+      if (mounted) {
+        _applyResult('doorTest', 'اختبار باب الاستلام', result);
       }
     });
   }
 
   Future<void> _connectPort(String port) async {
-    await _runAction('connect:$port', 'توصيل $port', () async {
+    await _run('connect:$port', 'توصيل $port', () async {
       final alive = await link.openAndProbe(port, timeout: const Duration(seconds: 3));
       if (!mounted) {
         return;
       }
       setState(() {
         if (alive) {
-          _actionStatus['connect:$port'] = 'الماكينة رادة';
+          _actionStatus['connect:$port'] = 'الماكينة رادة\n${link.lastFrame}\nRX ${link.lastRx}';
           _actionStatus['link'] = 'متصل ورادة على $port';
-          _banner = 'الماكينة رادة على $port';
+          _banner = 'الماكينة رادة على $port — ${link.lastFrame}';
         } else {
-          _actionStatus['connect:$port'] =
-              'المنفذ اتفتح — مفيش رد\nTX ${link.lastTx}\nRX ${link.lastRx.isEmpty ? "-" : link.lastRx}';
+          _actionStatus['connect:$port'] = 'المنفذ اتفتح — مفيش رد جديد';
           _actionStatus['link'] = 'منفذ $port مفتوح بدون رد';
           _banner = 'المنفذ $port مفتوح، الماكينة مش رادة';
         }
@@ -136,7 +177,7 @@ class _ServicePageState extends State<ServicePage> {
   }
 
   Future<void> _scanAllPorts() async {
-    await _runAction('scan', 'فحص كل المنافذ', () async {
+    await _run('scan', 'فحص كل المنافذ', () async {
       final listed = await link.listPorts();
       final ports = <String>{
         ...listed,
@@ -151,11 +192,11 @@ class _ServicePageState extends State<ServicePage> {
       for (final port in ports) {
         try {
           final alive = await link.openAndProbe(port, timeout: const Duration(seconds: 2));
-          final line = alive
-              ? '$port = رادة'
-              : '$port = مفتوح بدون رد (TX ${link.lastTx.isEmpty ? "-" : link.lastTx})';
+          final line = alive ? '$port = رادة (${link.lastFrame})' : '$port = مفتوح بدون رد';
           lines.add(line);
-          setState(() => _actionStatus['connect:$port'] = alive ? 'الماكينة رادة' : 'مفتوح بدون رد');
+          setState(() {
+            _actionStatus['connect:$port'] = alive ? 'الماكينة رادة\n${link.lastFrame}' : 'مفتوح بدون رد';
+          });
           if (alive) {
             alivePort = port;
             break;
@@ -183,7 +224,7 @@ class _ServicePageState extends State<ServicePage> {
   }
 
   Future<void> _disconnect() async {
-    await _runAction('disconnect', 'قطع الاتصال', () async {
+    await _run('disconnect', 'قطع الاتصال', () async {
       await link.close();
       if (!mounted) {
         return;
@@ -268,7 +309,15 @@ class _ServicePageState extends State<ServicePage> {
             ],
           ),
           const SizedBox(height: 20),
-          _section('استعلامات — لازم يظهر رد'),
+          _section('اختبار سريع لباب الاستلام'),
+          _bigButton('اختبار باب الاستلام كامل', _busy ? null : _testDoor),
+          const SizedBox(height: 8),
+          Text(
+            'بيفعّل إعداد الباب، يشغّله ثانيتين، يقفله، بعدين يسأل الحالة.',
+            style: const TextStyle(color: Color(0xFF667085)),
+          ),
+          const SizedBox(height: 20),
+          _section('استعلامات'),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -295,9 +344,26 @@ class _ServicePageState extends State<ServicePage> {
             ],
           ),
           const SizedBox(height: 20),
-          _section('تجريب المخارج — تشغيل'),
-          Text(_actionStatus['debugHint'] ?? 'كل زر بيشغل خرج. بعده دور على حركة الماكينة.'),
+          _section('تجريب المخارج — نبضة تشغيل/إيقاف'),
+          Text(
+            'كل زر بيشغّل الخرج ~1.8 ثانية بعدين يقفله، وبيعرض الرد الحقيقي بس.',
+            style: const TextStyle(color: Color(0xFF667085)),
+          ),
           const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final entry in debugActions.entries)
+                _statusButton(
+                  id: 'pulse:${entry.key}',
+                  label: entry.value,
+                  onPressed: _busy ? null : () => _pulse('pulse:${entry.key}', entry.value, entry.key),
+                ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          _section('تجريب يدوي — تشغيل فقط'),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -307,14 +373,13 @@ class _ServicePageState extends State<ServicePage> {
             ],
           ),
           const SizedBox(height: 16),
-          _section('تجريب المخارج — إيقاف'),
+          _section('تجريب يدوي — إيقاف فقط'),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: <Widget>[
               for (final entry in debugActions.entries)
                 _cmd('dbgOff:${entry.key}', '${entry.value} إيقاف', OrangeCommands.debug(entry.key, false)),
-              _cmd('dbgOffAll', 'إيقاف التهيئة/التجريبي', OrangeCommands.debug(0x09, false)),
             ],
           ),
           const SizedBox(height: 20),
@@ -323,17 +388,17 @@ class _ServicePageState extends State<ServicePage> {
             spacing: 8,
             runSpacing: 8,
             children: <Widget>[
-              _cmd('pLevel', 'وضع مستوى، 8 برتقالات', OrangeCommands.setParameter(0x01, 0, 8, 0)),
-              _cmd('pCount', 'وضع عد، 8 برتقالات', OrangeCommands.setParameter(0x01, 1, 8, 0)),
-              _cmd('pLid', 'تفعيل غطاء', OrangeCommands.setParameter(0x07, 1, 0, 0)),
-              _cmd('pDoor', 'تفعيل باب الاستلام', OrangeCommands.setParameter(0x08, 1, 0, 0)),
+              _cmd('pLevel', 'وضع مستوى، 8 برتقالات', OrangeCommands.setParameter(0x01, 0, 8, 0), expect: 0x03),
+              _cmd('pCount', 'وضع عد، 8 برتقالات', OrangeCommands.setParameter(0x01, 1, 8, 0), expect: 0x03),
+              _cmd('pLid', 'تفعيل غطاء', OrangeCommands.setParameter(0x07, 1, 0, 0), expect: 0x03),
+              _cmd('pDoor', 'تفعيل باب الاستلام', OrangeCommands.setParameter(0x08, 1, 0, 0), expect: 0x03),
             ],
           ),
           const SizedBox(height: 20),
           _section('سجل الأوامر'),
           Container(
             width: double.infinity,
-            constraints: const BoxConstraints(minHeight: 160),
+            constraints: const BoxConstraints(minHeight: 180),
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: const Color(0xFF1F1F1F),
@@ -364,11 +429,11 @@ class _ServicePageState extends State<ServicePage> {
     );
   }
 
-  Widget _cmd(String id, String label, Uint8List frame) {
+  Widget _cmd(String id, String label, Uint8List frame, {int? expect}) {
     return _statusButton(
       id: id,
       label: label,
-      onPressed: _busy ? null : () => _send(id, label, frame),
+      onPressed: _busy ? null : () => _send(id, label, frame, expectCommand: expect),
     );
   }
 
@@ -396,11 +461,7 @@ class _ServicePageState extends State<ServicePage> {
                 const SizedBox(height: 6),
                 Text(
                   status ?? 'جاهز',
-                  style: TextStyle(
-                    color: _statusColor(status),
-                    fontSize: 12,
-                    height: 1.3,
-                  ),
+                  style: TextStyle(color: _statusColor(status), fontSize: 12, height: 1.3),
                 ),
               ],
             ),
@@ -414,7 +475,7 @@ class _ServicePageState extends State<ServicePage> {
     if (status == null || status == 'جاهز') {
       return const Color(0xFF667085);
     }
-    if (status.contains('تم') || status.contains('رادة')) {
+    if (status.startsWith('تم') || status.contains('رادة')) {
       return const Color(0xFF067647);
     }
     if (status.contains('فشل') || status.contains('مش مفتوح')) {

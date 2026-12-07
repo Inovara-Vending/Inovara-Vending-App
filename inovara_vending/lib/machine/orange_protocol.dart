@@ -141,38 +141,38 @@ class OrangeCommands {
 }
 
 const Map<int, String> machineErrors = <int, String>{
-  0xFF: 'CRC check failed',
-  0x00: 'No error',
-  0x01: 'Cup drop fault',
-  0x02: 'Pickup fault',
-  0x03: 'Pickup door fault',
-  0x04: 'Motor fault',
-  0x05: 'Orange level fault',
-  0x06: 'Orange count fault',
-  0x07: 'Lid drop fault',
-  0x08: 'Hopper to long-slot fault',
-  0x09: 'Long slot to short-slot fault',
-  0x0A: 'Turntable fault',
-  0x0C: 'Waiting for initialization',
-  0x0D: 'Juicer motor did not run',
+  0xFF: 'خطأ CRC',
+  0x00: 'مفيش عطل',
+  0x01: 'عطل إنزال الكوب',
+  0x02: 'عطل الاستلام',
+  0x03: 'عطل باب الاستلام',
+  0x04: 'عطل موتور',
+  0x05: 'عطل مستوى البرتقال',
+  0x06: 'عطل عد البرتقال',
+  0x07: 'عطل إنزال الغطاء',
+  0x08: 'عطل الهوبر للمسار الطويل',
+  0x09: 'عطل المسار الطويل للقصير',
+  0x0A: 'عطل القرص الدوار',
+  0x0C: 'مستني تهيئة',
+  0x0D: 'موتور العصارة مشتغلش',
 };
 
 const Map<int, String> orderStates = <int, String>{
-  0x01: 'Order accepted',
-  0x02: 'Order fault',
-  0x03: 'Making',
-  0x04: 'Cup finished',
-  0x05: 'Order complete',
+  0x01: 'الطلب اتقبل',
+  0x02: 'عطل في الطلب',
+  0x03: 'بيتحضر',
+  0x04: 'الكوب خلص',
+  0x05: 'الطلب اكتمل',
 };
 
 const Map<int, String> positions = <int, String>{
-  0: 'Home',
-  1: 'Funnel down, juice start',
-  2: 'Funnel up, juice end',
-  3: 'Cup drop',
-  4: 'Lid drop',
-  5: 'Lid press',
-  6: 'Pickup position',
+  0: 'الوضع الأصلي',
+  1: 'القمع نازل / بدء العصير',
+  2: 'القمع طالع / نهاية العصير',
+  3: 'إنزال الكوب',
+  4: 'إنزال الغطاء',
+  5: 'ضغط الغطاء',
+  6: 'موضع الاستلام',
 };
 
 const Map<int, String> debugActions = <int, String>{
@@ -199,69 +199,69 @@ String describeFrame(OrangeFrame frame) {
   switch (frame.command) {
     case 0x01:
       if (data.isEmpty) {
-        return 'Order';
+        return 'طلب';
       }
-      final state = orderStates[data[0]] ?? 'Order data ${data[0]}';
-      final cups = data.length > 1 ? ', cups made ${data[1]}' : '';
+      final state = orderStates[data[0]] ?? 'طلب ${data[0]}';
+      final cups = data.length > 1 ? '، أكواب ${data[1]}' : '';
       return '$state$cups';
     case 0x02:
       if (data.isEmpty) {
-        return 'Error';
+        return 'حالة أعطال';
       }
-      return machineErrors[data[0]] ?? 'Error ${data[0]}';
+      return machineErrors[data[0]] ?? 'عطل ${data[0]}';
     case 0x03:
       if (data.isEmpty) {
-        return 'Parameter';
+        return 'إعداد';
       }
-      return data[0] == 1 ? 'Parameter saved' : 'Parameter rejected';
+      return data[0] == 1 ? 'الإعداد اتحفظ' : 'الإعداد اترفض';
     case 0x04:
       if (data.isEmpty) {
-        return 'Debug';
+        return 'تجريب';
       }
-      return data[0] == 1 ? 'Debug accepted' : 'Debug rejected';
+      return data[0] == 1 ? 'أمر التجريب اتقبل' : 'أمر التجريب اترفض';
     case 0x05:
       if (data.isEmpty) {
-        return 'Order status';
+        return 'حالة الطلب';
       }
-      final state = orderStates[data[0]] ?? 'Status ${data[0]}';
-      final cups = data.length > 1 ? ', cups made ${data[1]}' : '';
+      final state = orderStates[data[0]] ?? 'حالة ${data[0]}';
+      final cups = data.length > 1 ? '، أكواب ${data[1]}' : '';
       return '$state$cups';
     case 0x06:
-      return 'Status query';
+      return 'استعلام حالة';
     case 0x07:
       if (data.isEmpty) {
-        return 'Host command';
+        return 'أمر مضيف';
       }
-      return data[0] == 1 ? 'Command accepted' : 'Command rejected';
+      return data[0] == 1 ? 'الأمر اتقبل' : 'الأمر اترفض';
     case 0x08:
       final count = data.isEmpty ? 0 : data[0];
-      return 'Oranges used this order: $count';
+      return 'برتقال الطلب: $count';
     case 0x09:
-      const locks = <int, String>{0: 'Lock closed', 1: 'Lock open', 2: 'Lock disabled'};
-      return data.isEmpty ? 'Lock' : (locks[data[0]] ?? 'Lock ${data[0]}');
+      const locks = <int, String>{0: 'القفل مقفول', 1: 'القفل مفتوح', 2: 'القفل متعطل'};
+      return data.isEmpty ? 'القفل' : (locks[data[0]] ?? 'قفل ${data[0]}');
     case 0x0A:
       if (data.length < 2) {
-        return 'Temperature';
+        return 'الحرارة';
       }
-      const signs = <int, String>{0: 'NTC fault', 1: '', 2: '-', 3: 'NTC disabled'};
+      const signs = <int, String>{0: 'عطل حساس الحرارة', 1: '', 2: '-', 3: 'حساس الحرارة متعطل'};
       final sign = signs[data[0]] ?? '';
       if (data[0] == 0 || data[0] == 3) {
         return sign;
       }
-      return 'Temperature $sign${data[1]} C';
+      return 'الحرارة $sign${data[1]} م';
     case 0x0B:
       if (data.isEmpty) {
-        return 'Position';
+        return 'الموضع';
       }
-      return positions[data[0]] ?? 'Position ${data[0]}';
+      return positions[data[0]] ?? 'موضع ${data[0]}';
     case 0x0C:
-      return 'Oranges this cup: ${data.isEmpty ? 0 : data[0]}';
+      return 'برتقال الكوب: ${data.isEmpty ? 0 : data[0]}';
     case 0x0E:
       return _warningText(data);
     case 0x1E:
       return _warningQuery(data);
     default:
-      return 'Command 0x${frame.command.toRadixString(16)}';
+      return 'أمر 0x${frame.command.toRadixString(16)}';
   }
 }
 

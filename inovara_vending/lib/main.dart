@@ -12,7 +12,7 @@ void main() {
   runApp(const InovaraVendingApp());
 }
 
-const String kioskVersion = '2.0.4';
+const String kioskVersion = '2.0.5';
 
 enum KioskStep { splash, sleep, ad, cups, payment, waiting, done }
 

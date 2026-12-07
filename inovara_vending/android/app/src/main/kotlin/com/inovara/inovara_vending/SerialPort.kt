@@ -68,6 +68,27 @@ internal object SerialPort {
         }
     }
 
+    /**
+     * Best-effort line settings for bill acceptors.
+     * ICT needs 8E1; MDB232 boards usually need 8N1.
+     */
+    fun configureLine(path: String, baud: Int, parity: String) {
+        val parityFlags = when (parity.lowercase()) {
+            "even" -> "cs8 parenb -parodd -cstopb"
+            "odd" -> "cs8 parenb parodd -cstopb"
+            else -> "cs8 -parenb -cstopb"
+        }
+        val command =
+            "chmod 666 $path; " +
+                "(stty -F $path $baud $parityFlags raw -echo -ixon -ixoff || " +
+                "busybox stty -F $path $baud $parityFlags raw -echo || true)"
+        for (binary in listOf("/system/xbin/su", "/system/bin/su", "su")) {
+            if (runAsRoot(binary, command)) {
+                return
+            }
+        }
+    }
+
     private fun runAsRoot(binary: String, command: String): Boolean {
         if (runSu(binary, arrayOf(binary, "-c", command))) {
             return true

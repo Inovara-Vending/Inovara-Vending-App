@@ -20,7 +20,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('اضغط للشراء'), findsOneWidget);
-    expect(find.textContaining('2.1.0'), findsOneWidget);
+    expect(find.textContaining('2.1.1'), findsOneWidget);
     await tester.tap(find.text('اضغط للشراء'));
     await tester.pump();
 
@@ -99,5 +99,30 @@ void main() {
     final parsed = FrameParser().add(frame).single;
     expect(parsed.command, 0x04);
     expect(parsed.data, <int>[0x08, 0x01]);
+  });
+
+  test('cash protocol config maps auto/mdb/ict', () {
+    const auto = MachineConfig(
+      priceEgp: 25,
+      secretKey: '',
+      publicKey: '',
+      apiKey: '',
+      integrationId: 0,
+      currency: 'EGP',
+      cashProtocol: 'auto',
+    );
+    const ict = MachineConfig(
+      priceEgp: 25,
+      secretKey: '',
+      publicKey: '',
+      apiKey: '',
+      integrationId: 0,
+      currency: 'EGP',
+      cashProtocol: 'ict',
+      cashDenoms: <int>[10, 20, 50, 100, 200],
+    );
+    expect(auto.cashProtocolEnum.name, 'auto');
+    expect(ict.cashProtocolEnum.name, 'ict');
+    expect(ict.cashDenoms.first, 10);
   });
 }

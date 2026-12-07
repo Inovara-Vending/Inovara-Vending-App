@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'cash_reader.dart';
+
 class MachineConfig {
   const MachineConfig({
     required this.priceEgp,
@@ -15,6 +17,8 @@ class MachineConfig {
     this.cashPort = '/dev/ttyS4',
     this.cashBaud = 9600,
     this.cashNoteEgp = 50,
+    this.cashProtocol = 'auto',
+    this.cashDenoms = const <int>[5, 10, 20, 50, 100, 200],
     this.supportPhone = '01116392600',
     this.supportEmail = 'support@inovara.net',
   });
@@ -24,8 +28,22 @@ class MachineConfig {
   final String cashPort;
   final int cashBaud;
   final int cashNoteEgp;
+  final String cashProtocol;
+  final List<int> cashDenoms;
   final String supportPhone;
   final String supportEmail;
+
+  CashProtocol get cashProtocolEnum {
+    switch (cashProtocol.toLowerCase()) {
+      case 'ict':
+        return CashProtocol.ict;
+      case 'mdb232':
+      case 'mdb':
+        return CashProtocol.mdb232;
+      default:
+        return CashProtocol.auto;
+    }
+  }
 
   int priceForCups(int cups) {
     if (cups >= 1 && cups <= cupPrices.length && cupPrices[cups - 1] > 0) {
@@ -81,6 +99,16 @@ class MachineConfig {
           : '/dev/ttyS4',
       cashBaud: (json['cashBaud'] as num?)?.toInt() ?? 9600,
       cashNoteEgp: (json['cashNoteEgp'] as num?)?.toInt() ?? 50,
+      cashProtocol: (json['cashProtocol'] as String?)?.trim().isNotEmpty == true
+          ? (json['cashProtocol'] as String).trim()
+          : 'auto',
+      cashDenoms: () {
+        final raw = json['cashDenoms'];
+        if (raw is List && raw.isNotEmpty) {
+          return raw.map((item) => (item as num).toInt()).toList();
+        }
+        return const <int>[5, 10, 20, 50, 100, 200];
+      }(),
       supportPhone: (json['supportPhone'] as String?)?.trim().isNotEmpty == true
           ? (json['supportPhone'] as String).trim()
           : '01116392600',

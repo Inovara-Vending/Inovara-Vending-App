@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'l10n/kiosk_text.dart';
 import 'machine/orange_protocol.dart';
 import 'machine/serial_link.dart';
+import 'payment/cash_reader.dart';
+import 'payment/paymob.dart';
 
 class ServicePage extends StatefulWidget {
   const ServicePage({super.key, required this.link, this.lang = AppLang.ar});
@@ -239,6 +241,47 @@ class _ServicePageState extends State<ServicePage> {
     });
   }
 
+  Future<void> _testCashArm() async {
+    await _run('cashArm', 'تفعيل ماكينة الكاش', () async {
+      final config = await MachineConfig.load();
+      final juicePort = link.port ?? '/dev/ttyS3';
+      final reader = CashReader(
+        noteEgp: config.cashNoteEgp,
+        protocol: config.cashProtocolEnum,
+        denominations: config.cashDenoms,
+        juicePort: juicePort,
+      );
+      final opened = await reader.open(config.cashPort, baud: config.cashBaud);
+      if (!opened) {
+        setState(() {
+          _actionStatus['cashArm'] = 'فشل فتح منفذ الكاش';
+          _banner = 'منفذ الكاش مش اتفتح — جرّب cashPort في الإعدادات';
+        });
+        return;
+      }
+      final armed = await reader.arm(amountEgp: config.priceEgp > 0 ? config.priceEgp : 25);
+      final cashPort = reader.port ?? config.cashPort;
+      var credited = 0;
+      final sub = reader.credits.listen((total) => credited = total);
+      // Keep armed briefly so technician can insert a note and see pull-in.
+      await Future<void>.delayed(const Duration(seconds: 30));
+      final last = reader.lastStatus;
+      await sub.cancel();
+      await reader.close();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _actionStatus['cashArm'] = armed
+            ? 'اتفتح $cashPort\nتفعيل=$armed\nآخر حالة=$last\nالمبلغ أثناء الاختبار=$credited'
+            : 'المنفذ اتفتح لكن التفعيل فشل';
+        _banner = armed
+            ? 'ماكينة الكاش اتفعّلت على $cashPort — جرب تدخل ورقة'
+            : 'تفعيل الكاش فشل';
+      });
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final linkText = _actionStatus['link'] ??
@@ -321,6 +364,19 @@ class _ServicePageState extends State<ServicePage> {
           const SizedBox(height: 8),
           Text(
             'بيفعّل إعداد الباب، يشغّله ثانيتين، يقفله، بعدين يسأل الحالة.',
+            style: const TextStyle(color: Color(0xFF667085)),
+          ),
+          const SizedBox(height: 20),
+          _section(isAr ? 'ماكينة الكاش (تفعيل السحب)' : 'Cash acceptor (arm pull-in)'),
+          _bigButton(
+            isAr ? 'فعّل ماكينة الكاش 30 ثانية' : 'Arm cash acceptor 30s',
+            _busy ? null : _testCashArm,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            isAr
+                ? 'بيبعت أوامر Enable/MDB عشان الرولر يسحب الورق. لو الورق اتشال هنا، الدفع في الشاشة هيشتغل.'
+                : 'Sends Enable/MDB so the roller pulls notes. If cash pulls here, payment screen will work.',
             style: const TextStyle(color: Color(0xFF667085)),
           ),
           const SizedBox(height: 20),

@@ -1,7 +1,5 @@
 package com.inovara.inovara_vending
 
-import android.os.Handler
-import android.os.Looper
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
@@ -12,15 +10,18 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.nio.ByteBuffer
 
-/** Second UART for bill acceptor / MDB232 cash pulses. */
+/**
+ * Second UART for bill acceptor / MDB232 board.
+ * Must [write] enable commands or the validator stays inhibited and will not pull bills.
+ */
 class CashBridge {
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val codec = StandardMethodCodec.INSTANCE
     private var opened: OpenSerial? = null
     private var reader: Thread? = null
     @Volatile private var running = false
     private val rxLock = Any()
     private val rxBuffer = ArrayList<Byte>()
+    private var activePath: String? = null
 
     fun attach(engine: FlutterEngine): String? {
         return try {
@@ -59,9 +60,22 @@ class CashBridge {
                 "open" -> {
                     val path = call.argument<String>("path") ?: "/dev/ttyS4"
                     val baud = call.argument<Int>("baud") ?: 9600
-                    ok(openPort(path, baud))
+                    val parity = call.argument<String>("parity") ?: "none"
+                    ok(openPort(path, baud, parity))
+                }
+                "write" -> {
+                    val data = call.argument<ByteArray>("data")
+                    if (data == null) {
+                        fail("bad-args", "Missing data", null)
+                    } else {
+                        ok(writePort(data))
+                    }
                 }
                 "drain" -> ok(drainBytes())
+                "clearRx" -> {
+                    clearRx()
+                    ok(true)
+                }
                 "close" -> {
                     closePort()
                     ok(true)
@@ -73,11 +87,14 @@ class CashBridge {
         }
     }
 
-    private fun openPort(path: String, baud: Int): String? {
+    private fun openPort(path: String, baud: Int, parity: String): String? {
         closePort()
+        SerialPort.allowRootAccess(path)
+        SerialPort.configureLine(path, baud, parity)
         var descriptor = SerialPort.openPort(path, baud)
         if (descriptor == null) {
             SerialPort.allowRootAccess(path)
+            SerialPort.configureLine(path, baud, parity)
             descriptor = SerialPort.openPort(path, baud)
         }
         val openedDescriptor = descriptor ?: return SerialPort.readError().ifEmpty { "Cannot open $path" }
@@ -85,9 +102,28 @@ class CashBridge {
         val input = FileInputStream(openedDescriptor)
         val output = FileOutputStream(openedDescriptor)
         opened = OpenSerial(input, output, fd)
+        activePath = path
         running = true
         reader = Thread({ readLoop(input) }, "cash-serial").also { it.start() }
         return null
+    }
+
+    private fun writePort(data: ByteArray): String? {
+        val port = opened ?: return "Cash port is not open"
+        return try {
+            port.output.write(data)
+            port.output.flush()
+            null
+        } catch (error: Exception) {
+            error.message ?: "Write failed"
+        }
+    }
+
+    private fun clearRx() {
+        opened?.let { SerialPort.flush(it.fd) }
+        synchronized(rxLock) {
+            rxBuffer.clear()
+        }
     }
 
     private fun readLoop(input: FileInputStream) {
@@ -130,6 +166,7 @@ class CashBridge {
         opened?.close()
         opened = null
         reader = null
+        activePath = null
         synchronized(rxLock) {
             rxBuffer.clear()
         }

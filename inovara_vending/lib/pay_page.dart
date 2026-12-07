@@ -37,11 +37,14 @@ class _PayPageState extends State<PayPage> {
   QrPayment? _payment;
   CashReader? _cash;
   StreamSubscription<int>? _cashSub;
+  StreamSubscription<String>? _cashStatusSub;
   Timer? _poll;
   Timer? _timeout;
   String _message = '';
+  String _cashState = '';
   bool _paid = false;
   bool _finishing = false;
+  bool _cashArmed = false;
   int _inserted = 0;
   int _secondsLeft = 120;
 
@@ -69,7 +72,8 @@ class _PayPageState extends State<PayPage> {
     _poll?.cancel();
     _timeout?.cancel();
     _cashSub?.cancel();
-    _cash?.close();
+    _cashStatusSub?.cancel();
+    unawaited(_cash?.close() ?? Future<void>.value());
     super.dispose();
   }
 
@@ -93,26 +97,36 @@ class _PayPageState extends State<PayPage> {
   }
 
   Future<void> _startCash(MachineConfig config) async {
-    final reader = CashReader(noteEgp: config.cashNoteEgp);
+    setState(() {
+      _cashState = t.armingCash;
+      _message = t.armingCash;
+    });
+    final juicePort = widget.link.port ?? '/dev/ttyS3';
+    final reader = CashReader(
+      noteEgp: config.cashNoteEgp,
+      protocol: config.cashProtocolEnum,
+      denominations: config.cashDenoms,
+      juicePort: juicePort,
+    );
     _cash = reader;
-    final opened = await reader.open(config.cashPort, baud: config.cashBaud);
+    final amount = _amount(config);
+    final opened = await reader.open(
+      config.cashPort,
+      baud: config.cashBaud,
+      fallbacks: <String>['/dev/ttyS4', '/dev/ttyS1', '/dev/ttyUSB0', '/dev/ttyS2'],
+    );
     if (!mounted) {
       return;
     }
     if (!opened) {
-      // Try alternate cash UARTs without blocking QR.
-      for (final path in <String>['/dev/ttyS4', '/dev/ttyS1', '/dev/ttyUSB0']) {
-        if (path == config.cashPort) {
-          continue;
-        }
-        if (await reader.open(path, baud: config.cashBaud)) {
-          break;
-        }
-      }
-    }
-    if (!mounted) {
+      setState(() {
+        _cashArmed = false;
+        _cashState = t.cashOffline;
+        _message = '${t.insertOrScan}\n${t.cashOffline}';
+      });
       return;
     }
+
     _cashSub = reader.credits.listen((total) {
       if (!mounted || _paid) {
         return;
@@ -120,17 +134,35 @@ class _PayPageState extends State<PayPage> {
       setState(() {
         _inserted = total;
         _message = t.waitingCash;
+        _cashState = t.cashReady;
       });
-      if (total >= _amount(config)) {
+      if (total >= amount) {
         _completePaid();
       }
     });
-    setState(() {
-      if (reader.opened) {
-        _message = t.insertOrScan;
-      } else {
-        _message = '${t.insertOrScan}\n(${t.cash}: offline)';
+    _cashStatusSub = reader.status.listen((line) {
+      if (!mounted || _paid) {
+        return;
       }
+      if (line.startsWith('cash_armed') || line.startsWith('cash_enabled')) {
+        setState(() {
+          _cashArmed = true;
+          _cashState = t.cashReady;
+          _message = t.cashReady;
+        });
+      } else if (line.startsWith('cash_accepted')) {
+        setState(() => _cashState = t.waitingCash);
+      }
+    });
+
+    final armed = await reader.arm(amountEgp: amount);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _cashArmed = armed;
+      _cashState = armed ? t.cashReady : t.cashOffline;
+      _message = armed ? t.cashReady : '${t.insertOrScan}\n${t.cashOffline}';
     });
   }
 
@@ -187,6 +219,7 @@ class _PayPageState extends State<PayPage> {
     _finishing = true;
     _poll?.cancel();
     _timeout?.cancel();
+    await _cash?.disarm();
     if (!mounted) {
       return;
     }
@@ -378,16 +411,27 @@ class _PayPageState extends State<PayPage> {
           const SizedBox(height: 6),
           Text('${t.remaining}: ${t.priceLabel(remaining)}', style: const TextStyle(fontSize: 15)),
           const SizedBox(height: 10),
-          if (_cash?.opened == true)
+          Icon(
+            _cashArmed ? Icons.check_circle : Icons.hourglass_top,
+            color: _cashArmed ? const Color(0xFF067647) : const Color(0xFFB54708),
+            size: 22,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _cashState.isEmpty
+                ? (_cash?.opened == true ? (_cash?.port ?? '') : t.cashOffline)
+                : _cashState,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: _cashArmed ? const Color(0xFF067647) : const Color(0xFFB54708),
+            ),
+          ),
+          if (_cash?.port != null)
             Text(
-              _cash?.port ?? '',
+              _cash!.port!,
               style: const TextStyle(fontSize: 11, color: Color(0xFF667085)),
-            )
-          else
-            Text(
-              widget.lang == AppLang.ar ? 'قارئ الكاش غير متصل' : 'Cash reader offline',
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 13, color: Color(0xFFB54708)),
             ),
         ],
       ),

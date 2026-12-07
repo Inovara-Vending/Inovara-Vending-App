@@ -27,6 +27,13 @@ class KioskText {
       ? 'أدخل الورق في ماكينة الكاش أو امسح رمز QR'
       : 'Insert cash or scan the QR code';
   String get waitingCash => isAr ? 'في انتظار الكاش...' : 'Waiting for cash...';
+  String get armingCash =>
+      isAr ? 'جاري تفعيل ماكينة الكاش...' : 'Arming cash acceptor...';
+  String get cashReady => isAr
+      ? 'ماكينة الكاش شغالة — أدخل الورق الآن'
+      : 'Cash acceptor ready — insert notes now';
+  String get cashOffline =>
+      isAr ? 'ماكينة الكاش غير متصلة بالمنفذ' : 'Cash acceptor not connected';
   String get waitingQr => isAr ? 'امسح الكود وادفع من الموبايل' : 'Scan and pay on your phone';
   String get preparing => isAr ? 'جاري تحضير عصيرك الطازج...' : 'Preparing your fresh juice...';
   String get pleaseWait => isAr ? 'يرجى الانتظار' : 'Please wait';

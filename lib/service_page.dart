@@ -73,6 +73,20 @@ class _ServicePageState extends State<ServicePage> {
     super.dispose();
   }
 
+  String _shortError(Object error) {
+    final raw = error.toString();
+    final isAr = widget.lang == AppLang.ar;
+    if (raw.contains('CERTIFICATE_VERIFY_FAILED') || raw.contains('HandshakeException')) {
+      return isAr
+          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 2.3.6 أو أحدث.'
+          : 'This tablet rejected the server certificate. Install 2.3.6 or newer.';
+    }
+    if (raw.contains('SocketException') || raw.contains('Failed host lookup') || raw.contains('Network is unreachable')) {
+      return isAr ? 'مفيش نت، أو عنوان الـ API غلط' : 'No network, or the API address is wrong';
+    }
+    return raw.replaceFirst('Exception: ', '').replaceFirst('ClientException: ', '');
+  }
+
   void _pushHistory(String line) {
     final now = DateTime.now();
     final stamp =
@@ -96,9 +110,10 @@ class _ServicePageState extends State<ServicePage> {
       await action();
     } on Exception catch (error) {
       if (mounted) {
+        final detail = _shortError(error);
         setState(() {
-          _actionStatus[id] = 'فشل: $error';
-          _banner = '$label فشل';
+          _actionStatus[id] = 'فشل: $detail';
+          _banner = '$label فشل — $detail';
           _pushHistory('$label فشل: $error');
         });
       }
@@ -338,7 +353,13 @@ class _ServicePageState extends State<ServicePage> {
       final cashPort = reader.port ?? config.cashPort;
       var credited = 0;
       final sub = reader.credits.listen((total) => credited = total);
-      // Keep armed briefly so technician can insert a note and see pull-in.
+      if (mounted) {
+        setState(() {
+          _actionStatus['cashArm'] =
+              'شغال الآن على $cashPort\n${reader.activeProtocol.name} · أوامر ${reader.commandsSent}\nحط الورقة خلال 30 ثانية';
+          _banner = 'حط الورقة دلوقتي';
+        });
+      }
       await Future<void>.delayed(const Duration(seconds: 30));
       final last = reader.lastStatus;
       await sub.cancel();
@@ -348,7 +369,7 @@ class _ServicePageState extends State<ServicePage> {
       }
       setState(() {
         _actionStatus['cashArm'] = armed
-            ? 'اتفتح $cashPort\nتفعيل=$armed\nآخر حالة=$last\nالمبلغ أثناء الاختبار=$credited'
+            ? 'اتفتح $cashPort\n${reader.activeProtocol.name} · أوامر ${reader.commandsSent}\nآخر حالة=$last\nالمبلغ=$credited'
             : 'المنفذ اتفتح لكن التفعيل فشل';
         _banner = armed
             ? 'ماكينة الكاش اتفعّلت على $cashPort — جرب تدخل ورقة'
@@ -368,12 +389,48 @@ class _ServicePageState extends State<ServicePage> {
         : (link.connected ? const Color(0xFFB54708) : const Color(0xFFB42318));
 
     final isAr = widget.lang == AppLang.ar;
+    final serviceTheme = ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.light,
+      scaffoldBackgroundColor: const Color(0xFFF4F6F8),
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xFF1F2937),
+        brightness: Brightness.light,
+        primary: const Color(0xFF1F2937),
+        onPrimary: Colors.white,
+        surface: Colors.white,
+        onSurface: const Color(0xFF111827),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: const Color(0xFF1F2937),
+          foregroundColor: Colors.white,
+          disabledBackgroundColor: const Color(0xFFD0D5DD),
+          disabledForegroundColor: const Color(0xFF344054),
+          minimumSize: const Size.fromHeight(52),
+          textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+      inputDecorationTheme: const InputDecorationTheme(
+        filled: true,
+        fillColor: Colors.white,
+        labelStyle: TextStyle(color: Color(0xFF111827), fontWeight: FontWeight.w700, fontSize: 15),
+        floatingLabelStyle: TextStyle(color: Color(0xFF111827), fontWeight: FontWeight.w700),
+        border: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF98A2B3), width: 1.4)),
+        enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF98A2B3), width: 1.4)),
+        focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF1F2937), width: 2)),
+      ),
+    );
     return Directionality(
       textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+      child: Theme(
+      data: serviceTheme,
       child: Scaffold(
+      backgroundColor: const Color(0xFFF4F6F8),
       appBar: AppBar(
         title: Text(isAr ? 'خدمة وتجريب الماكينة' : 'Service & diagnostics'),
-        backgroundColor: const Color(0xFFE85D04),
+        backgroundColor: const Color(0xFF111827),
         foregroundColor: Colors.white,
         actions: <Widget>[
           if (_busy)
@@ -394,8 +451,8 @@ class _ServicePageState extends State<ServicePage> {
             width: double.infinity,
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: linkColor.withValues(alpha: 0.12),
-              border: Border.all(color: linkColor),
+              color: Colors.white,
+              border: Border.all(color: linkColor, width: 2),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Column(
@@ -403,12 +460,12 @@ class _ServicePageState extends State<ServicePage> {
               children: <Widget>[
                 Text(linkText, style: TextStyle(color: linkColor, fontSize: 20, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 8),
-                Text(_banner, style: const TextStyle(fontSize: 16)),
+                Text(_banner, style: const TextStyle(fontSize: 16, color: Color(0xFF111827), fontWeight: FontWeight.w600, height: 1.35)),
                 const SizedBox(height: 8),
-                Text('المنفذ: ${link.port ?? '-'}'),
-                Text('آخر إرسال: ${link.lastTx.isEmpty ? '-' : link.lastTx}'),
-                Text('آخر استقبال: ${link.lastRx.isEmpty ? '-' : link.lastRx}'),
-                Text('آخر إطار: ${link.lastFrame.isEmpty ? '-' : link.lastFrame}'),
+                Text('المنفذ: ${link.port ?? '-'}', style: const TextStyle(color: Color(0xFF111827), fontSize: 15)),
+                Text('آخر إرسال: ${link.lastTx.isEmpty ? '-' : link.lastTx}', style: const TextStyle(color: Color(0xFF111827), fontSize: 15)),
+                Text('آخر استقبال: ${link.lastRx.isEmpty ? '-' : link.lastRx}', style: const TextStyle(color: Color(0xFF111827), fontSize: 15)),
+                Text('آخر إطار: ${link.lastFrame.isEmpty ? '-' : link.lastFrame}', style: const TextStyle(color: Color(0xFF111827), fontSize: 15)),
               ],
             ),
           ),
@@ -439,7 +496,7 @@ class _ServicePageState extends State<ServicePage> {
           const SizedBox(height: 8),
           Text(
             'بيفعّل إعداد الباب، يشغّله ثانيتين، يقفله، بعدين يسأل الحالة.',
-            style: const TextStyle(color: Color(0xFF667085)),
+            style: const TextStyle(color: Color(0xFF344054), fontSize: 15, height: 1.4),
           ),
           const SizedBox(height: 20),
           _section(isAr ? 'انضمام الماكينة (SaaS)' : 'Machine SaaS join'),
@@ -473,7 +530,7 @@ class _ServicePageState extends State<ServicePage> {
           _bigButton(isAr ? 'قطع السحابة' : 'Leave cloud', _busy ? null : _leaveCloud),
           if (_actionStatus['cloudJoin'] != null) ...<Widget>[
             const SizedBox(height: 8),
-            Text(_actionStatus['cloudJoin']!, style: const TextStyle(color: Color(0xFF067647))),
+            _note(_actionStatus['cloudJoin']!),
           ],
           const SizedBox(height: 20),
           _section(isAr ? 'ماكينة الكاش (تفعيل السحب)' : 'Cash acceptor (arm pull-in)'),
@@ -486,7 +543,7 @@ class _ServicePageState extends State<ServicePage> {
             isAr
                 ? 'بيبعت أوامر Enable/MDB عشان الرولر يسحب الورق. لو الورق اتشال هنا، الدفع في الشاشة هيشتغل.'
                 : 'Sends Enable/MDB so the roller pulls notes. If cash pulls here, payment screen will work.',
-            style: const TextStyle(color: Color(0xFF667085)),
+            style: const TextStyle(color: Color(0xFF344054), fontSize: 15, height: 1.4),
           ),
           const SizedBox(height: 20),
           _section('استعلامات'),
@@ -519,7 +576,7 @@ class _ServicePageState extends State<ServicePage> {
           _section('تجريب المخارج — نبضة تشغيل/إيقاف'),
           Text(
             'كل زر بيشغّل الخرج ~1.8 ثانية بعدين يقفله، وبيعرض الرد الحقيقي بس.',
-            style: const TextStyle(color: Color(0xFF667085)),
+            style: const TextStyle(color: Color(0xFF344054), fontSize: 15, height: 1.4),
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -585,13 +642,36 @@ class _ServicePageState extends State<ServicePage> {
         ],
       ),
     ),
+    ),
+    );
+  }
+
+  Widget _note(String text) {
+    final failed = text.contains('فشل') || text.contains('rejected') || text.contains('Exception');
+    final color = failed ? const Color(0xFFB42318) : const Color(0xFF067647);
+    final background = failed ? const Color(0xFFFEE4E2) : const Color(0xFFE7F6EE);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color, width: 1.5),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w700, height: 1.35),
+      ),
     );
   }
 
   Widget _section(String title) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+      child: Text(
+        title,
+        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Color(0xFF111827)),
+      ),
     );
   }
 
@@ -620,8 +700,11 @@ class _ServicePageState extends State<ServicePage> {
       constraints: const BoxConstraints(minWidth: 160, maxWidth: 280),
       child: Material(
         color: Colors.white,
-        elevation: 1,
-        borderRadius: BorderRadius.circular(12),
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: Color(0xFF98A2B3), width: 1.4),
+        ),
         child: InkWell(
           onTap: onPressed,
           borderRadius: BorderRadius.circular(12),
@@ -630,11 +713,11 @@ class _ServicePageState extends State<ServicePage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(label, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                Text(label, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: Color(0xFF111827))),
                 const SizedBox(height: 6),
                 Text(
                   status ?? 'جاهز',
-                  style: TextStyle(color: _statusColor(status), fontSize: 12, height: 1.3),
+                  style: TextStyle(color: _statusColor(status), fontSize: 14, height: 1.35, fontWeight: FontWeight.w700),
                 ),
               ],
             ),

@@ -1,9 +1,12 @@
+import 'dart:typed_data';
 import 'dart:ui';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:inovara_vending/main.dart';
 import 'package:inovara_vending/machine/orange_protocol.dart';
+import 'package:inovara_vending/payment/cash_reader.dart';
 import 'package:inovara_vending/payment/paymob.dart';
 
 void main() {
@@ -20,7 +23,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('اضغط للشراء'), findsOneWidget);
-    expect(find.textContaining('2.3.1'), findsOneWidget);
+    expect(find.textContaining('2.3.6'), findsOneWidget);
     await tester.tap(find.text('اضغط للشراء'));
     await tester.pump();
 
@@ -164,8 +167,47 @@ void main() {
       cashProtocol: 'ict',
       cashDenoms: <int>[10, 20, 50, 100, 200],
     );
-    expect(auto.cashProtocolEnum.name, 'auto');
+    expect(auto.cashProtocolEnum, CashProtocol.mdb232);
     expect(ict.cashProtocolEnum.name, 'ict');
     expect(ict.cashDenoms.first, 10);
+  });
+
+  test('payment arms the MDB232 acceptor with 8N1 enable', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('com.inovara.vending/cash');
+    final writes = <List<int>>[];
+    String? parity;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'open') {
+        parity = (call.arguments as Map)['parity'] as String?;
+        return null;
+      }
+      if (call.method == 'write') {
+        final data = (call.arguments as Map)['data'] as Uint8List;
+        writes.add(data.toList());
+        return null;
+      }
+      if (call.method == 'drain') {
+        return Uint8List.fromList(<int>[0x00]);
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
+    });
+
+    final reader = CashReader(juicePort: '/dev/ttyS3', protocol: CashProtocol.mdb232);
+    final opened = await reader.open('/dev/ttyS4', fallbacks: const <String>[]);
+    expect(opened, isTrue);
+    expect(parity, 'none');
+    expect(reader.activeProtocol, CashProtocol.mdb232);
+
+    final armed = await reader.arm(amountEgp: 25);
+    expect(armed, isTrue);
+    final flat = writes.expand((chunk) => chunk).toList();
+    expect(flat, contains(0x34));
+    expect(flat, containsAll(<int>[0x34, 0xFF, 0xFF, 0xFF, 0xFF]));
+    expect(flat, isNot(contains(0x3E)));
+    await reader.close();
   });
 }

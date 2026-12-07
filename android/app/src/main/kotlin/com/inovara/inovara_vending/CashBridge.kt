@@ -99,6 +99,7 @@ class CashBridge {
         }
         val openedDescriptor = descriptor ?: return SerialPort.readError().ifEmpty { "Cannot open $path" }
         val fd = descriptorField.getInt(openedDescriptor)
+        SerialPort.applyParity(fd, parity)
         val input = FileInputStream(openedDescriptor)
         val output = FileOutputStream(openedDescriptor)
         opened = OpenSerial(input, output, fd)

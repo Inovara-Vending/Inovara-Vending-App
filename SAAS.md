@@ -2,11 +2,11 @@
 
 Three pieces live under Own Products:
 
-| Path | Role |
-|------|------|
-| `../inovara_vending_api` | Laravel API |
-| `../inovara_vending_dashboard` | React Admin/Client UI |
-| `./inovara_vending` | Flutter kiosk (join + heartbeat + sales sync) |
+| Path | Role | GitHub |
+|------|------|--------|
+| `../inovara_vending_api` | Laravel API | https://github.com/omarhenidi/inovara-vending-api |
+| `../inovara_vending_dashboard` | React Admin/Client UI | https://github.com/omarhenidi/inovara-vending-dashboard |
+| `./inovara_vending` (this repo) | Flutter kiosk | https://github.com/omarhenidi/Inovara-Vending-App |
 
 ## 1) API
 

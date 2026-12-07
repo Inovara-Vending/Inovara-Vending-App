@@ -1,1 +1,1 @@
-const String kioskVersion = '2.3.6';
+const String kioskVersion = '3.0.0';

@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'cloud/cloud_sync.dart';
 import 'l10n/kiosk_text.dart';
@@ -32,6 +32,8 @@ class _ServicePageState extends State<ServicePage> {
   final TextEditingController _machinePass = TextEditingController(text: 'machine123');
   bool _busy = false;
   String _banner = 'اضغط فحص المنافذ، بعدين جرب الأوامر. الحالة تحت كل زر.';
+
+  static const MethodChannel _cashChannel = MethodChannel('com.inovara.vending/cash');
 
   SerialLink get link => widget.link;
 
@@ -78,8 +80,8 @@ class _ServicePageState extends State<ServicePage> {
     final isAr = widget.lang == AppLang.ar;
     if (raw.contains('CERTIFICATE_VERIFY_FAILED') || raw.contains('HandshakeException')) {
       return isAr
-          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 2.3.6 أو أحدث.'
-          : 'This tablet rejected the server certificate. Install 2.3.6 or newer.';
+          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.0 أو أحدث.'
+          : 'This tablet rejected the server certificate. Install 3.0.0 or newer.';
     }
     if (raw.contains('SocketException') || raw.contains('Failed host lookup') || raw.contains('Network is unreachable')) {
       return isAr ? 'مفيش نت، أو عنوان الـ API غلط' : 'No network, or the API address is wrong';
@@ -331,6 +333,127 @@ class _ServicePageState extends State<ServicePage> {
     });
   }
 
+  Future<void> _scanCashPorts() async {
+    await _run('cashScan', 'فحص منافذ الكاش', () async {
+      final config = await MachineConfig.load();
+      final juicePort = link.port ?? '/dev/ttyS3';
+
+      // Real ports from the OS, plus the common names, minus the juice port.
+      final discovered = <String>{};
+      try {
+        final list = await _cashChannel.invokeMethod<dynamic>('listPorts');
+        if (list is List) {
+          discovered.addAll(list.map((e) => e.toString()));
+        }
+      } on PlatformException {
+        // Ignored.
+      } on MissingPluginException {
+        // Ignored.
+      }
+      final candidates = <String>{
+        config.cashPort,
+        ...discovered,
+        '/dev/ttyS0',
+        '/dev/ttyS1',
+        '/dev/ttyS2',
+        '/dev/ttyS4',
+        '/dev/ttyUSB0',
+        '/dev/ttyUSB1',
+        '/dev/ttyACM0',
+        '/dev/ttyACM1',
+      }.where((p) => p.isNotEmpty && p != juicePort).toList();
+
+      final lines = <String>[];
+      String? hit;
+      for (final port in candidates) {
+        final hex = await _probeCashPort(port, 9600);
+        if (hex.isNotEmpty) {
+          lines.add('$port → $hex ✅');
+          hit ??= port;
+        } else {
+          // Try a second common baud before giving up on this port.
+          final hex2 = await _probeCashPort(port, 19200);
+          if (hex2.isNotEmpty) {
+            lines.add('$port @19200 → $hex2 ✅');
+            hit ??= port;
+          } else {
+            lines.add('$port → صامت');
+          }
+        }
+      }
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _actionStatus['cashScan'] = lines.join('\n');
+        _banner = hit != null
+            ? 'بوردة الكاش على $hit — حطها في cashPort'
+            : 'مفيش منفذ ردّ. اتأكد إن كابل الـ RS232/USB موصول وإن البوردة فيها باور';
+        _pushHistory('فحص الكاش: ${hit ?? 'مفيش رد'}');
+      });
+    });
+  }
+
+  Future<String> _probeCashPort(String port, int baud) async {
+    try {
+      final err = await _cashChannel.invokeMethod<String>('open', <String, Object>{
+        'path': port,
+        'baud': baud,
+        'parity': 'none',
+      });
+      if (err != null && err.isNotEmpty) {
+        return '';
+      }
+    } on PlatformException {
+      return '';
+    } on MissingPluginException {
+      return '';
+    }
+    try {
+      await _cashChannel.invokeMethod<void>('clearRx');
+      // MDB232 bring-up, both firmware dialects: reset, enable all bills, poll.
+      await _cashWrite(<int>[0x30]);
+      await _cashWrite(<int>[0x02]);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      await _cashWrite(<int>[0x34, 0xFF, 0xFF, 0xFF, 0xFF]);
+      await _cashWrite(<int>[0x04, 0xFF, 0xFF, 0xFF, 0xFF]);
+      await _cashWrite(<int>[0x33]);
+      await _cashWrite(<int>[0x01]);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      final drained = await _cashChannel.invokeMethod<dynamic>('drain');
+      final bytes = drained is Uint8List
+          ? drained
+          : (drained is List ? Uint8List.fromList(drained.cast<int>()) : Uint8List(0));
+      return bytes.isEmpty
+          ? ''
+          : bytes.map((b) => (b & 0xFF).toRadixString(16).padLeft(2, '0')).join(' ');
+    } on PlatformException {
+      return '';
+    } on MissingPluginException {
+      return '';
+    } finally {
+      try {
+        await _cashChannel.invokeMethod<void>('close');
+      } on PlatformException {
+        // Ignored.
+      } on MissingPluginException {
+        // Ignored.
+      }
+    }
+  }
+
+  Future<void> _cashWrite(List<int> data) async {
+    try {
+      await _cashChannel.invokeMethod<String>('write', <String, Object>{
+        'data': Uint8List.fromList(data),
+      });
+    } on PlatformException {
+      // Ignored.
+    } on MissingPluginException {
+      // Ignored.
+    }
+  }
+
   Future<void> _testCashArm() async {
     await _run('cashArm', 'تفعيل ماكينة الكاش', () async {
       final config = await MachineConfig.load();
@@ -535,6 +658,22 @@ class _ServicePageState extends State<ServicePage> {
           const SizedBox(height: 20),
           _section(isAr ? 'ماكينة الكاش (تفعيل السحب)' : 'Cash acceptor (arm pull-in)'),
           _bigButton(
+            isAr ? 'افحص منافذ الكاش (الأول)' : 'Scan cash ports (first)',
+            _busy ? null : _scanCashPorts,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            isAr
+                ? 'بيجرّب كل منفذ ماعدا منفذ العصير، ويقولك أنهي واحد بوردة MDB بترد عليه. لو لقى منفذ، حطه في cashPort.'
+                : 'Tries every port except the juice port and shows which one the MDB board answers on.',
+            style: const TextStyle(color: Color(0xFF344054), fontSize: 15, height: 1.4),
+          ),
+          if (_actionStatus['cashScan'] != null) ...<Widget>[
+            const SizedBox(height: 8),
+            _note(_actionStatus['cashScan']!),
+          ],
+          const SizedBox(height: 12),
+          _bigButton(
             isAr ? 'فعّل ماكينة الكاش 30 ثانية' : 'Arm cash acceptor 30s',
             _busy ? null : _testCashArm,
           ),
@@ -545,6 +684,10 @@ class _ServicePageState extends State<ServicePage> {
                 : 'Sends Enable/MDB so the roller pulls notes. If cash pulls here, payment screen will work.',
             style: const TextStyle(color: Color(0xFF344054), fontSize: 15, height: 1.4),
           ),
+          if (_actionStatus['cashArm'] != null) ...<Widget>[
+            const SizedBox(height: 8),
+            _note(_actionStatus['cashArm']!),
+          ],
           const SizedBox(height: 20),
           _section('استعلامات'),
           Wrap(

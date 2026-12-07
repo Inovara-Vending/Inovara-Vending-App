@@ -184,20 +184,35 @@ class CashReader {
   }
 
   Future<void> _mdbEnable() async {
-    // MDB232 V4: 34 FF FF FF FF enables every bill type and escrow.
-    // Until this lands, the validator stays inhibited and will not pull a note.
+    // The MDB232/Waferstar family ships two firmware dialects on RS232:
+    //  * MDB-compatible: BILL TYPE 0x34 + 4 bytes (FF FF FF FF = all bills + escrow)
+    //  * Simplified:     Enable BA 0x04 + 4 bytes
+    // We send both so whichever firmware is inside un-inhibits and pulls notes.
     await _write(const <int>[0x34, 0xFF, 0xFF, 0xFF, 0xFF]);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    await _write(const <int>[0x04, 0xFF, 0xFF, 0xFF, 0xFF]);
+  }
+
+  Future<void> _mdbPoll() async {
+    // 0x33 = MDB POLL, 0x01 = simplified Get-Status. The simplified adapter
+    // inhibits acceptance if it is not polled within ~3s, so poll both.
+    await _write(const <int>[0x33]);
+    await _write(const <int>[0x01]);
   }
 
   Future<void> _mdbInitAndEnable() async {
+    // RESET both dialects.
     await _write(const <int>[0x30]);
-    await Future<void>.delayed(const Duration(milliseconds: 150));
+    await _write(const <int>[0x02]);
+    await Future<void>.delayed(const Duration(milliseconds: 180));
+    // SETUP / read config both dialects.
     await _write(const <int>[0x31]);
-    await Future<void>.delayed(const Duration(milliseconds: 120));
+    await _write(const <int>[0x03]);
+    await Future<void>.delayed(const Duration(milliseconds: 180));
     await _mdbEnable();
     await Future<void>.delayed(const Duration(milliseconds: 80));
     await _mdbEnable();
-    await _write(const <int>[0x33]);
+    await _mdbPoll();
   }
 
   Future<void> _ictEnable() async {
@@ -225,7 +240,7 @@ class CashReader {
       await _write(const <int>[0x3E]);
     } else {
       await _mdbEnable();
-      await _write(const <int>[0x33]);
+      await _mdbPoll();
     }
   }
 
@@ -234,8 +249,8 @@ class CashReader {
       return;
     }
     if (activeProtocol != CashProtocol.ict) {
-      // Continuous MDB poll keeps the adapter alive. ICT must not see these bytes.
-      await _write(const <int>[0x33]);
+      // Continuous poll keeps the adapter alive. ICT must not see these bytes.
+      await _mdbPoll();
     }
     await _drainAndParse();
   }
@@ -306,7 +321,7 @@ class CashReader {
         continue;
       }
 
-      // MDB232 unsolicited report: 0x30 then 1yyyxxxx (bill) or a status byte.
+      // MDB232 report WITH device-id prefix: 0x30 then status / bill byte.
       if (activeProtocol != CashProtocol.ict && b == 0x30 && i + 1 < _rx.length) {
         final status = _rx[i + 1] & 0xFF;
         final bill = (status & 0x80) != 0;
@@ -315,26 +330,24 @@ class CashReader {
           i += 1;
           continue;
         }
-        final route = (status >> 4) & 0x07;
-        final type = status & 0x0F;
-        if (status == 0x09 || route == 0x04) {
-          unawaited(_mdbEnable());
-          _emitStatus('cash_was_disabled_rearm');
-        } else if (route == 0x01) {
-          final egp = _denomForIndex(type);
-          final stillNeed = targetEgp <= 0 || insertedEgp < targetEgp;
-          if (stillNeed) {
-            unawaited(_write(const <int>[0x35, 0x01]));
-            _emitStatus('cash_escrow_accept:$egp');
-          } else {
-            unawaited(_write(const <int>[0x35, 0x00]));
-            _emitStatus('cash_escrow_reject:$egp');
-          }
-        } else if (route == 0x00 && bill) {
-          _addCredit(_denomForIndex(type));
-          _emitStatus('cash_stacked:${_denomForIndex(type)}');
-        }
+        _handleMdbStatus(status);
         i += 2;
+        continue;
+      }
+
+      // MDB232 report WITHOUT a prefix: some firmware polls back the bare
+      // bill byte 1yyyxxxx. 0x8X stacked, 0x9X escrow, 0xAX returned.
+      if (activeProtocol != CashProtocol.ict && (b & 0x80) != 0) {
+        _handleMdbStatus(b);
+        i += 1;
+        continue;
+      }
+
+      // Bare "disabled" status — re-enable so the roller keeps pulling.
+      if (activeProtocol != CashProtocol.ict && b == 0x09) {
+        unawaited(_mdbEnable());
+        _emitStatus('cash_was_disabled_rearm');
+        i += 1;
         continue;
       }
 
@@ -385,6 +398,43 @@ class CashReader {
     insertedEgp += egp;
     if (!_credits.isClosed) {
       _credits.add(insertedEgp);
+    }
+  }
+
+  void _handleMdbStatus(int status) {
+    final bill = (status & 0x80) != 0;
+    final route = (status >> 4) & 0x07;
+    final type = status & 0x0F;
+    if (status == 0x09 || route == 0x04) {
+      // Disabled / inhibited — re-enable immediately.
+      unawaited(_mdbEnable());
+      _emitStatus('cash_was_disabled_rearm');
+      return;
+    }
+    if (!bill) {
+      return;
+    }
+    switch (route) {
+      case 0x01: // Escrow — decide stack or return.
+        final egp = _denomForIndex(type);
+        final stillNeed = targetEgp <= 0 || insertedEgp < targetEgp;
+        if (stillNeed) {
+          unawaited(_write(const <int>[0x35, 0x01]));
+          _emitStatus('cash_escrow_accept:$egp');
+        } else {
+          unawaited(_write(const <int>[0x35, 0x00]));
+          _emitStatus('cash_escrow_reject:$egp');
+        }
+        break;
+      case 0x00: // Stacked — count the credit once.
+        _addCredit(_denomForIndex(type));
+        _emitStatus('cash_stacked:${_denomForIndex(type)}');
+        break;
+      case 0x02: // Returned to customer.
+        _emitStatus('cash_returned:${_denomForIndex(type)}');
+        break;
+      default:
+        break;
     }
   }
 

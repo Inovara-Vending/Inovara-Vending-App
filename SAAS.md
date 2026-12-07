@@ -2,11 +2,12 @@
 
 Three pieces live under Own Products:
 
-| Path | Role | GitHub |
-|------|------|--------|
-| `../inovara_vending_api` | Laravel API | https://github.com/omarhenidi/inovara-vending-api |
-| `../inovara_vending_dashboard` | React Admin/Client UI | https://github.com/omarhenidi/inovara-vending-dashboard |
-| `./` (this repo — Flutter project at root) | Flutter kiosk | https://github.com/omarhenidi/Inovara-Vending-App |
+| Path | Role | GitHub | Production |
+|------|------|--------|------------|
+| `../inovara_vending_api` | Laravel API | https://github.com/Inovara-Vending/inovara-vending-api | https://vending-api.inovara.net |
+| `../inovara_vending_dashboard` | React Admin/Client UI | https://github.com/Inovara-Vending/inovara-vending-dashboard | https://vending-app.inovara.net |
+| `./` (this repo — Flutter at root) | Flutter kiosk | https://github.com/omarhenidi/Inovara-Vending-App | — |
+| Marketing site | Public vending site | https://github.com/Inovara-Vending/Inovara-Vending-website | https://vending.inovara.net |
 
 ## 1) API
 
@@ -26,11 +27,13 @@ npm run dev
 - Admin: `admin@inovara.net` / `password`
 - Client: `client@moneshgo.test` / `password`
 
+Light-mode Inovara brand only (primary `#2e0014`, sage, peach, mist).
+
 ## 3) Kiosk join
 
 On the tablet (service screen, long-press status chip):
 
-1. API base URL → `http://<your-lan-ip>:8000/api/v1/device`
+1. API base URL → `http://<your-lan-ip>:8000/api/v1/device` (prod: `https://vending-api.inovara.net/api/v1/device`)
 2. Username `machine_demo` / password `machine123`
 3. Tap **Join cloud**
 

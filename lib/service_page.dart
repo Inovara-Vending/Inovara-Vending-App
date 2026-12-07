@@ -80,8 +80,8 @@ class _ServicePageState extends State<ServicePage> {
     final isAr = widget.lang == AppLang.ar;
     if (raw.contains('CERTIFICATE_VERIFY_FAILED') || raw.contains('HandshakeException')) {
       return isAr
-          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.1 أو أحدث.'
-          : 'This tablet rejected the server certificate. Install 3.0.1 or newer.';
+          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.2 أو أحدث.'
+          : 'This tablet rejected the server certificate. Install 3.0.2 or newer.';
     }
     if (raw.contains('SocketException') || raw.contains('Failed host lookup') || raw.contains('Network is unreachable')) {
       return isAr ? 'مفيش نت، أو عنوان الـ API غلط' : 'No network, or the API address is wrong';
@@ -364,21 +364,14 @@ class _ServicePageState extends State<ServicePage> {
       }.where((p) => p.isNotEmpty && p != juicePort).toList();
 
       final lines = <String>[];
+      lines.add('منافذ موجودة: ${discovered.isEmpty ? '؟' : discovered.join(', ')}');
       String? hit;
       for (final port in candidates) {
-        final hex = await _probeCashPort(port, 9600);
-        if (hex.isNotEmpty) {
-          lines.add('$port → $hex ✅');
+        final result = await _probeCashPort(port, 9600);
+        final answered = RegExp(r'[0-9a-f]{2} ').hasMatch(result);
+        lines.add('$port → $result${answered ? ' ✅' : ''}');
+        if (answered) {
           hit ??= port;
-        } else {
-          // Try a second common baud before giving up on this port.
-          final hex2 = await _probeCashPort(port, 19200);
-          if (hex2.isNotEmpty) {
-            lines.add('$port @19200 → $hex2 ✅');
-            hit ??= port;
-          } else {
-            lines.add('$port → صامت');
-          }
         }
       }
       if (!mounted) {
@@ -388,7 +381,7 @@ class _ServicePageState extends State<ServicePage> {
         _actionStatus['cashScan'] = lines.join('\n');
         _banner = hit != null
             ? 'بوردة الكاش على $hit — حطها في cashPort'
-            : 'مفيش منفذ ردّ. اتأكد إن كابل الـ RS232/USB موصول وإن البوردة فيها باور';
+            : 'مفيش منفذ ردّ ببايتات. شوف المنافذ اللي "ماقدرش يفتح" أو "فتح بس صامت"';
         _pushHistory('فحص الكاش: ${hit ?? 'مفيش رد'}');
       });
     });
@@ -448,28 +441,15 @@ class _ServicePageState extends State<ServicePage> {
   }
 
   Future<String> _passiveListen(String port, int baud) async {
-    try {
-      final err = await _cashChannel.invokeMethod<String>('open', <String, Object>{
-        'path': port,
-        'baud': baud,
-        'parity': 'none',
-      });
-      if (err != null && err.isNotEmpty) {
-        return '';
-      }
-    } on PlatformException {
-      return '';
-    } on MissingPluginException {
+    final opened = await _openCash(port, baud);
+    if (opened != null) {
       return '';
     }
     try {
       await _cashChannel.invokeMethod<void>('clearRx');
       // Listen only — send nothing. A real MDB232 auto-reports 30 09 when idle.
       await Future<void>.delayed(const Duration(milliseconds: 1500));
-      final drained = await _cashChannel.invokeMethod<dynamic>('drain');
-      final bytes = drained is Uint8List
-          ? drained
-          : (drained is List ? Uint8List.fromList(drained.cast<int>()) : Uint8List(0));
+      final bytes = await _drainCash();
       return bytes.isEmpty
           ? ''
           : bytes.take(24).map((b) => (b & 0xFF).toRadixString(16).padLeft(2, '0')).join(' ');
@@ -478,30 +458,15 @@ class _ServicePageState extends State<ServicePage> {
     } on MissingPluginException {
       return '';
     } finally {
-      try {
-        await _cashChannel.invokeMethod<void>('close');
-      } on PlatformException {
-        // Ignored.
-      } on MissingPluginException {
-        // Ignored.
-      }
+      await _closeCash();
     }
   }
 
   Future<String> _probeCashPort(String port, int baud) async {
-    try {
-      final err = await _cashChannel.invokeMethod<String>('open', <String, Object>{
-        'path': port,
-        'baud': baud,
-        'parity': 'none',
-      });
-      if (err != null && err.isNotEmpty) {
-        return '';
-      }
-    } on PlatformException {
-      return '';
-    } on MissingPluginException {
-      return '';
+    final opened = await _openCash(port, baud);
+    if (opened != null) {
+      // Distinguish "cannot open" from "open but silent".
+      return 'ماقدرش يفتح ($opened)';
     }
     try {
       await _cashChannel.invokeMethod<void>('clearRx');
@@ -514,25 +479,62 @@ class _ServicePageState extends State<ServicePage> {
       await _cashWrite(<int>[0x33]);
       await _cashWrite(<int>[0x01]);
       await Future<void>.delayed(const Duration(milliseconds: 500));
-      final drained = await _cashChannel.invokeMethod<dynamic>('drain');
-      final bytes = drained is Uint8List
-          ? drained
-          : (drained is List ? Uint8List.fromList(drained.cast<int>()) : Uint8List(0));
+      final bytes = await _drainCash();
       return bytes.isEmpty
-          ? ''
+          ? 'فتح بس صامت'
           : bytes.map((b) => (b & 0xFF).toRadixString(16).padLeft(2, '0')).join(' ');
-    } on PlatformException {
-      return '';
+    } on PlatformException catch (e) {
+      return 'فتح، خطأ قراءة (${e.message})';
     } on MissingPluginException {
-      return '';
+      return 'مفيش بلَج-إن';
     } finally {
-      try {
-        await _cashChannel.invokeMethod<void>('close');
-      } on PlatformException {
-        // Ignored.
-      } on MissingPluginException {
-        // Ignored.
+      await _closeCash();
+    }
+  }
+
+  /// Returns null on success, else an error string.
+  Future<String?> _openCash(String port, int baud) async {
+    try {
+      final err = await _cashChannel.invokeMethod<String>('open', <String, Object>{
+        'path': port,
+        'baud': baud,
+        'parity': 'none',
+      });
+      if (err != null && err.isNotEmpty) {
+        return err;
       }
+      return null;
+    } on PlatformException catch (e) {
+      return e.message ?? 'platform';
+    } on MissingPluginException {
+      return 'no-plugin';
+    }
+  }
+
+  Future<List<int>> _drainCash() async {
+    try {
+      final drained = await _cashChannel.invokeMethod<dynamic>('drain');
+      if (drained is Uint8List) {
+        return drained;
+      }
+      if (drained is List) {
+        return drained.cast<int>();
+      }
+      return const <int>[];
+    } on PlatformException {
+      return const <int>[];
+    } on MissingPluginException {
+      return const <int>[];
+    }
+  }
+
+  Future<void> _closeCash() async {
+    try {
+      await _cashChannel.invokeMethod<void>('close');
+    } on PlatformException {
+      // Ignored.
+    } on MissingPluginException {
+      // Ignored.
     }
   }
 

@@ -80,8 +80,8 @@ class _ServicePageState extends State<ServicePage> {
     final isAr = widget.lang == AppLang.ar;
     if (raw.contains('CERTIFICATE_VERIFY_FAILED') || raw.contains('HandshakeException')) {
       return isAr
-          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.0 أو أحدث.'
-          : 'This tablet rejected the server certificate. Install 3.0.0 or newer.';
+          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.1 أو أحدث.'
+          : 'This tablet rejected the server certificate. Install 3.0.1 or newer.';
     }
     if (raw.contains('SocketException') || raw.contains('Failed host lookup') || raw.contains('Network is unreachable')) {
       return isAr ? 'مفيش نت، أو عنوان الـ API غلط' : 'No network, or the API address is wrong';
@@ -394,6 +394,100 @@ class _ServicePageState extends State<ServicePage> {
     });
   }
 
+  Future<void> _listenCashPorts() async {
+    await _run('cashListen', 'استماع لمنافذ الكاش', () async {
+      final config = await MachineConfig.load();
+      final juicePort = link.port ?? '/dev/ttyS3';
+      final discovered = <String>{};
+      try {
+        final list = await _cashChannel.invokeMethod<dynamic>('listPorts');
+        if (list is List) {
+          discovered.addAll(list.map((e) => e.toString()));
+        }
+      } on PlatformException {
+        // Ignored.
+      } on MissingPluginException {
+        // Ignored.
+      }
+      final ports = <String>{
+        config.cashPort,
+        ...discovered,
+        '/dev/ttyS0',
+        '/dev/ttyS1',
+        '/dev/ttyS2',
+        '/dev/ttyS4',
+        '/dev/ttyUSB0',
+      }.where((p) => p.isNotEmpty && p != juicePort).toList();
+      const bauds = <int>[9600, 19200, 38400, 57600, 115200];
+
+      final lines = <String>[];
+      String? hit;
+      for (final port in ports) {
+        for (final baud in bauds) {
+          final hex = await _passiveListen(port, baud);
+          if (hex.isNotEmpty) {
+            lines.add('$port @$baud → $hex ✅');
+            hit ??= '$port @$baud';
+          }
+        }
+      }
+      if (lines.isEmpty) {
+        lines.add('مفيش أي منفذ بعت بايتات لوحده على أي باودريت.');
+      }
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _actionStatus['cashListen'] = lines.join('\n');
+        _banner = hit != null
+            ? 'البوردة بتتكلم على $hit'
+            : 'البوردة مش بتبعت حاجة لوحدها — غالبًا الكاش موصول بلوحة الماكينة مش منفذ مستقل';
+        _pushHistory('استماع الكاش: ${hit ?? 'صامت'}');
+      });
+    });
+  }
+
+  Future<String> _passiveListen(String port, int baud) async {
+    try {
+      final err = await _cashChannel.invokeMethod<String>('open', <String, Object>{
+        'path': port,
+        'baud': baud,
+        'parity': 'none',
+      });
+      if (err != null && err.isNotEmpty) {
+        return '';
+      }
+    } on PlatformException {
+      return '';
+    } on MissingPluginException {
+      return '';
+    }
+    try {
+      await _cashChannel.invokeMethod<void>('clearRx');
+      // Listen only — send nothing. A real MDB232 auto-reports 30 09 when idle.
+      await Future<void>.delayed(const Duration(milliseconds: 1500));
+      final drained = await _cashChannel.invokeMethod<dynamic>('drain');
+      final bytes = drained is Uint8List
+          ? drained
+          : (drained is List ? Uint8List.fromList(drained.cast<int>()) : Uint8List(0));
+      return bytes.isEmpty
+          ? ''
+          : bytes.take(24).map((b) => (b & 0xFF).toRadixString(16).padLeft(2, '0')).join(' ');
+    } on PlatformException {
+      return '';
+    } on MissingPluginException {
+      return '';
+    } finally {
+      try {
+        await _cashChannel.invokeMethod<void>('close');
+      } on PlatformException {
+        // Ignored.
+      } on MissingPluginException {
+        // Ignored.
+      }
+    }
+  }
+
   Future<String> _probeCashPort(String port, int baud) async {
     try {
       final err = await _cashChannel.invokeMethod<String>('open', <String, Object>{
@@ -671,6 +765,22 @@ class _ServicePageState extends State<ServicePage> {
           if (_actionStatus['cashScan'] != null) ...<Widget>[
             const SizedBox(height: 8),
             _note(_actionStatus['cashScan']!),
+          ],
+          const SizedBox(height: 12),
+          _bigButton(
+            isAr ? 'استماع للبوردة (بدون إرسال)' : 'Listen only (no send)',
+            _busy ? null : _listenCashPorts,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            isAr
+                ? 'بيسمع كل المنافذ على عدة سرعات من غير ما يبعت حاجة. بوردة MDB الحقيقية بتبعت 30 09 لوحدها. لو كله صامت يبقى الكاش موصول بلوحة الماكينة مش بمنفذ لوحده.'
+                : 'Listens on all ports at several baud rates without sending. A real MDB board auto-reports 30 09.',
+            style: const TextStyle(color: Color(0xFF344054), fontSize: 15, height: 1.4),
+          ),
+          if (_actionStatus['cashListen'] != null) ...<Widget>[
+            const SizedBox(height: 8),
+            _note(_actionStatus['cashListen']!),
           ],
           const SizedBox(height: 12),
           _bigButton(

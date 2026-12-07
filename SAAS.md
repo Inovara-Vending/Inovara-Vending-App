@@ -6,7 +6,7 @@ Three pieces live under Own Products:
 |------|------|--------|
 | `../inovara_vending_api` | Laravel API | https://github.com/omarhenidi/inovara-vending-api |
 | `../inovara_vending_dashboard` | React Admin/Client UI | https://github.com/omarhenidi/inovara-vending-dashboard |
-| `./inovara_vending` (this repo) | Flutter kiosk | https://github.com/omarhenidi/Inovara-Vending-App |
+| `./` (this repo — Flutter project at root) | Flutter kiosk | https://github.com/omarhenidi/Inovara-Vending-App |
 
 ## 1) API
 

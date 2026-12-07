@@ -50,3 +50,4 @@ app.*.map.json
 
 # Paymob keys. Fill assets/machine_config.json locally.
 /assets/machine_config.json
+/dist/

@@ -20,7 +20,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('اضغط للشراء'), findsOneWidget);
-    expect(find.textContaining('2.1.1'), findsOneWidget);
+    expect(find.textContaining('2.2.0'), findsOneWidget);
     await tester.tap(find.text('اضغط للشراء'));
     await tester.pump();
 

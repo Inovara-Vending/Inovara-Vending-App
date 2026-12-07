@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'cloud/cloud_sync.dart';
 import 'l10n/kiosk_text.dart';
 import 'machine/orange_protocol.dart';
 import 'machine/serial_link.dart';
@@ -20,6 +21,7 @@ class PayPage extends StatefulWidget {
     this.amountEgp = 0,
     this.lang = AppLang.ar,
     this.config,
+    this.cloud,
   });
 
   final SerialLink link;
@@ -27,6 +29,7 @@ class PayPage extends StatefulWidget {
   final int amountEgp;
   final AppLang lang;
   final MachineConfig? config;
+  final CloudSync? cloud;
 
   @override
   State<PayPage> createState() => _PayPageState();
@@ -156,6 +159,7 @@ class _PayPageState extends State<PayPage> {
     });
 
     final armed = await reader.arm(amountEgp: amount);
+    widget.cloud?.cashArmed = armed;
     if (!mounted) {
       return;
     }
@@ -220,6 +224,7 @@ class _PayPageState extends State<PayPage> {
     _poll?.cancel();
     _timeout?.cancel();
     await _cash?.disarm();
+    widget.cloud?.cashArmed = false;
     if (!mounted) {
       return;
     }
@@ -227,11 +232,32 @@ class _PayPageState extends State<PayPage> {
       _paid = true;
       _message = t.paid;
     });
+    final method = (_inserted > 0 && (_payment == null || _inserted >= amountFromConfig))
+        ? 'cash'
+        : 'qr';
+    final amountPaid = amountFromConfig;
+    unawaited(
+      widget.cloud?.reportSale(
+            cups: widget.cups,
+            amountEgp: amountPaid,
+            method: method,
+            externalReference: _payment?.reference,
+          ) ??
+          Future<void>.value(),
+    );
     final navigator = Navigator.of(context);
     await _vend();
     if (mounted) {
       navigator.pop(true);
     }
+  }
+
+  int get amountFromConfig {
+    final config = _config;
+    if (config == null) {
+      return widget.amountEgp;
+    }
+    return _amount(config);
   }
 
   Future<void> _vend() async {

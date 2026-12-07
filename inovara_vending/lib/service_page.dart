@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import 'cloud/cloud_sync.dart';
 import 'l10n/kiosk_text.dart';
 import 'machine/orange_protocol.dart';
 import 'machine/serial_link.dart';
@@ -10,10 +11,11 @@ import 'payment/cash_reader.dart';
 import 'payment/paymob.dart';
 
 class ServicePage extends StatefulWidget {
-  const ServicePage({super.key, required this.link, this.lang = AppLang.ar});
+  const ServicePage({super.key, required this.link, this.lang = AppLang.ar, this.cloud});
 
   final SerialLink link;
   final AppLang lang;
+  final CloudSync? cloud;
 
   @override
   State<ServicePage> createState() => _ServicePageState();
@@ -23,6 +25,9 @@ class _ServicePageState extends State<ServicePage> {
   StreamSubscription<String>? _logs;
   final List<String> _history = <String>[];
   final Map<String, String> _actionStatus = <String, String>{};
+  final TextEditingController _apiBase = TextEditingController(text: 'http://127.0.0.1:8000/api/v1/device');
+  final TextEditingController _machineUser = TextEditingController(text: 'machine_demo');
+  final TextEditingController _machinePass = TextEditingController(text: 'machine123');
   bool _busy = false;
   String _banner = 'اضغط فحص المنافذ، بعدين جرب الأوامر. الحالة تحت كل زر.';
 
@@ -36,11 +41,33 @@ class _ServicePageState extends State<ServicePage> {
         setState(() => _pushHistory(line));
       }
     });
+    final cloud = widget.cloud;
+    if (cloud != null) {
+      unawaited(cloud.session.load().then((_) {
+        if (!mounted) {
+          return;
+        }
+        if (cloud.session.apiBaseUrl != null) {
+          _apiBase.text = cloud.session.apiBaseUrl!;
+        }
+        if (cloud.session.username != null) {
+          _machineUser.text = cloud.session.username!;
+        }
+        setState(() {
+          _actionStatus['cloudJoin'] = cloud.session.isJoined
+              ? 'Joined ${cloud.session.machineUuid}'
+              : 'Not joined';
+        });
+      }));
+    }
   }
 
   @override
   void dispose() {
     _logs?.cancel();
+    _apiBase.dispose();
+    _machineUser.dispose();
+    _machinePass.dispose();
     super.dispose();
   }
 
@@ -241,6 +268,52 @@ class _ServicePageState extends State<ServicePage> {
     });
   }
 
+  Future<void> _joinCloud() async {
+    final cloud = widget.cloud;
+    if (cloud == null) {
+      setState(() {
+        _actionStatus['cloudJoin'] = 'Cloud sync not available';
+        _banner = 'Cloud sync missing';
+      });
+      return;
+    }
+    await _run('cloudJoin', 'انضمام الماكينة للسحابة', () async {
+      await cloud.api.login(
+        apiBaseUrl: _apiBase.text.trim(),
+        username: _machineUser.text.trim(),
+        password: _machinePass.text,
+      );
+      await cloud.start();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _actionStatus['cloudJoin'] =
+            'Joined ${cloud.session.machineUuid}\nBase ${cloud.session.apiBaseUrl}';
+        _banner = 'الماكينة انضمت للـ SaaS بنجاح';
+      });
+    });
+  }
+
+  Future<void> _leaveCloud() async {
+    final cloud = widget.cloud;
+    if (cloud == null) {
+      return;
+    }
+    await _run('cloudLeave', 'قطع السحابة', () async {
+      await cloud.session.clear();
+      await cloud.dispose();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _actionStatus['cloudLeave'] = 'تم';
+        _actionStatus['cloudJoin'] = 'Not joined';
+        _banner = 'السحابة اتقفلت على الجهاز';
+      });
+    });
+  }
+
   Future<void> _testCashArm() async {
     await _run('cashArm', 'تفعيل ماكينة الكاش', () async {
       final config = await MachineConfig.load();
@@ -366,6 +439,40 @@ class _ServicePageState extends State<ServicePage> {
             'بيفعّل إعداد الباب، يشغّله ثانيتين، يقفله، بعدين يسأل الحالة.',
             style: const TextStyle(color: Color(0xFF667085)),
           ),
+          const SizedBox(height: 20),
+          _section(isAr ? 'انضمام الماكينة (SaaS)' : 'Machine SaaS join'),
+          TextField(
+            controller: _apiBase,
+            decoration: InputDecoration(
+              labelText: isAr ? 'رابط الـ API' : 'API base URL',
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _machineUser,
+            decoration: InputDecoration(
+              labelText: isAr ? 'يوزر الماكينة' : 'Machine username',
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _machinePass,
+            obscureText: true,
+            decoration: InputDecoration(
+              labelText: isAr ? 'باسورد الماكينة' : 'Machine password',
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          _bigButton(isAr ? 'انضم للسحابة' : 'Join cloud', _busy ? null : _joinCloud),
+          const SizedBox(height: 8),
+          _bigButton(isAr ? 'قطع السحابة' : 'Leave cloud', _busy ? null : _leaveCloud),
+          if (_actionStatus['cloudJoin'] != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(_actionStatus['cloudJoin']!, style: const TextStyle(color: Color(0xFF067647))),
+          ],
           const SizedBox(height: 20),
           _section(isAr ? 'ماكينة الكاش (تفعيل السحب)' : 'Cash acceptor (arm pull-in)'),
           _bigButton(

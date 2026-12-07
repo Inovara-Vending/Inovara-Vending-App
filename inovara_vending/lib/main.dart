@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'app_version.dart';
+import 'cloud/cloud_sync.dart';
 import 'l10n/kiosk_text.dart';
 import 'machine/orange_protocol.dart';
 import 'machine/serial_link.dart';
@@ -10,13 +12,13 @@ import 'pay_page.dart';
 import 'payment/paymob.dart';
 import 'service_page.dart';
 
+export 'app_version.dart' show kioskVersion;
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   runApp(const InovaraVendingApp());
 }
-
-const String kioskVersion = '2.1.1';
 
 enum KioskStep { splash, sleep, shop, payment, waiting, done }
 
@@ -51,6 +53,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin {
   final SerialLink _link = SerialLink();
+  late final CloudSync _cloud = CloudSync(link: _link);
   StreamSubscription<OrangeFrame>? _frames;
   StreamSubscription<String>? _logs;
   Timer? _timer;
@@ -80,6 +83,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         _status = text;
         if (fault != null) {
           _fault = fault;
+          _cloud.setFault(fault);
         }
       });
       if (_step == KioskStep.waiting && _link.connected && text.contains('complete')) {
@@ -89,11 +93,14 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     _logs = _link.log.listen((_) {});
     _loadConfig();
     _connectDefault();
+    unawaited(_cloud.start());
     _timer = Timer(const Duration(milliseconds: 1200), () => _enter(KioskStep.sleep));
   }
 
   Future<void> _loadConfig() async {
-    final config = await MachineConfig.load();
+    final local = await MachineConfig.load();
+    await _cloud.session.load();
+    final config = _cloud.mergeConfig(local);
     if (mounted) {
       setState(() => _config = config);
     }
@@ -162,6 +169,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     _frames?.cancel();
     _logs?.cancel();
     _pulse.dispose();
+    unawaited(_cloud.dispose());
     _link.close();
     super.dispose();
   }
@@ -169,9 +177,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   void _openService() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (context) => ServicePage(link: _link, lang: _lang),
+        builder: (context) => ServicePage(link: _link, lang: _lang, cloud: _cloud),
       ),
-    );
+    ).then((_) => _loadConfig());
   }
 
   Future<void> _openPay() async {
@@ -185,6 +193,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           amountEgp: amount,
           lang: _lang,
           config: config,
+          cloud: _cloud,
         ),
       ),
     );

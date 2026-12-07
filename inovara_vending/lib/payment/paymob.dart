@@ -21,6 +21,7 @@ class MachineConfig {
     this.cashDenoms = const <int>[5, 10, 20, 50, 100, 200],
     this.supportPhone = '01116392600',
     this.supportEmail = 'support@inovara.net',
+    this.apiBaseUrl = 'http://127.0.0.1:8000/api/v1/device',
   });
 
   final int priceEgp;
@@ -32,6 +33,7 @@ class MachineConfig {
   final List<int> cashDenoms;
   final String supportPhone;
   final String supportEmail;
+  final String apiBaseUrl;
 
   CashProtocol get cashProtocolEnum {
     switch (cashProtocol.toLowerCase()) {
@@ -115,6 +117,9 @@ class MachineConfig {
       supportEmail: (json['supportEmail'] as String?)?.trim().isNotEmpty == true
           ? (json['supportEmail'] as String).trim()
           : 'support@inovara.net',
+      apiBaseUrl: (json['apiBaseUrl'] as String?)?.trim().isNotEmpty == true
+          ? (json['apiBaseUrl'] as String).trim()
+          : 'http://127.0.0.1:8000/api/v1/device',
     );
   }
 }

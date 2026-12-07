@@ -3,13 +3,15 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import 'l10n/kiosk_text.dart';
 import 'machine/orange_protocol.dart';
 import 'machine/serial_link.dart';
 
 class ServicePage extends StatefulWidget {
-  const ServicePage({super.key, required this.link});
+  const ServicePage({super.key, required this.link, this.lang = AppLang.ar});
 
   final SerialLink link;
+  final AppLang lang;
 
   @override
   State<ServicePage> createState() => _ServicePageState();
@@ -247,9 +249,14 @@ class _ServicePageState extends State<ServicePage> {
         ? const Color(0xFF067647)
         : (link.connected ? const Color(0xFFB54708) : const Color(0xFFB42318));
 
-    return Scaffold(
+    final isAr = widget.lang == AppLang.ar;
+    return Directionality(
+      textDirection: isAr ? TextDirection.rtl : TextDirection.ltr,
+      child: Scaffold(
       appBar: AppBar(
-        title: const Text('خدمة وتجريب الماكينة'),
+        title: Text(isAr ? 'خدمة وتجريب الماكينة' : 'Service & diagnostics'),
+        backgroundColor: const Color(0xFFE85D04),
+        foregroundColor: Colors.white,
         actions: <Widget>[
           if (_busy)
             const Padding(
@@ -412,6 +419,7 @@ class _ServicePageState extends State<ServicePage> {
           const SizedBox(height: 24),
         ],
       ),
+    ),
     );
   }
 

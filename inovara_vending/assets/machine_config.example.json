@@ -1,8 +1,14 @@
 {
   "priceEgp": 25,
+  "cupPrices": [25, 50, 75],
   "secretKey": "ضع Secret Key من لوحة Paymob",
   "publicKey": "ضع Public Key",
   "apiKey": "ضع API Key",
   "integrationId": 0,
-  "currency": "EGP"
+  "currency": "EGP",
+  "cashPort": "/dev/ttyS4",
+  "cashBaud": 9600,
+  "cashNoteEgp": 50,
+  "supportPhone": "01116392600",
+  "supportEmail": "support@inovara.net"
 }

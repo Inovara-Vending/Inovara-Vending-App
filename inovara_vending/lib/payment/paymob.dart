@@ -12,10 +12,20 @@ class MachineConfig {
     required this.integrationId,
     required this.currency,
     this.cupPrices = const <int>[],
+    this.cashPort = '/dev/ttyS4',
+    this.cashBaud = 9600,
+    this.cashNoteEgp = 50,
+    this.supportPhone = '01116392600',
+    this.supportEmail = 'support@inovara.net',
   });
 
   final int priceEgp;
   final List<int> cupPrices;
+  final String cashPort;
+  final int cashBaud;
+  final int cashNoteEgp;
+  final String supportPhone;
+  final String supportEmail;
 
   int priceForCups(int cups) {
     if (cups >= 1 && cups <= cupPrices.length && cupPrices[cups - 1] > 0) {
@@ -66,6 +76,17 @@ class MachineConfig {
       currency: (json['currency'] as String?)?.trim().isNotEmpty == true
           ? (json['currency'] as String).trim()
           : 'EGP',
+      cashPort: (json['cashPort'] as String?)?.trim().isNotEmpty == true
+          ? (json['cashPort'] as String).trim()
+          : '/dev/ttyS4',
+      cashBaud: (json['cashBaud'] as num?)?.toInt() ?? 9600,
+      cashNoteEgp: (json['cashNoteEgp'] as num?)?.toInt() ?? 50,
+      supportPhone: (json['supportPhone'] as String?)?.trim().isNotEmpty == true
+          ? (json['supportPhone'] as String).trim()
+          : '01116392600',
+      supportEmail: (json['supportEmail'] as String?)?.trim().isNotEmpty == true
+          ? (json['supportEmail'] as String).trim()
+          : 'support@inovara.net',
     );
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:inovara_vending/main.dart';
@@ -5,40 +7,35 @@ import 'package:inovara_vending/machine/orange_protocol.dart';
 import 'package:inovara_vending/payment/paymob.dart';
 
 void main() {
-  testWidgets('Cash does not make a cup before payment is confirmed', (WidgetTester tester) async {
+  testWidgets('Shop opens without vending before payment', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1080, 1920);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     await tester.pumpWidget(const InovaraVendingApp());
     expect(find.text('جاري التشغيل'), findsOneWidget);
 
     await tester.pump(const Duration(milliseconds: 1200));
     await tester.pump();
 
-    expect(find.text('المس الشاشة'), findsOneWidget);
-    expect(find.text('نسخة 2.0.5'), findsOneWidget);
-    await tester.tap(find.text('المس الشاشة'));
+    expect(find.text('اضغط للشراء'), findsOneWidget);
+    expect(find.textContaining('2.1.0'), findsOneWidget);
+    await tester.tap(find.text('اضغط للشراء'));
     await tester.pump();
 
-    expect(find.text('فيديو الإعلان'), findsOneWidget);
-    await tester.tap(find.text('اطلب الآن'));
+    expect(find.text('اختر الأكواب'), findsOneWidget);
+    expect(find.text('جاري تحضير عصيرك الطازج...'), findsNothing);
+
+    expect(find.textContaining('غير متصل'), findsWidgets);
+    await tester.tap(find.text('اختر الأكواب'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.text('1 كوب\n25 جنيه'), findsOneWidget);
-    expect(find.text('جاري تحضير العصير'), findsNothing);
-
-    expect(find.text('غير متصل'), findsWidgets);
-    await tester.tap(find.text('رجوع'));
-    await tester.pump();
-    expect(find.text('فيديو الإعلان'), findsOneWidget);
-
-    await tester.tap(find.text('اطلب الآن'));
-    await tester.pump();
-    await tester.tap(find.text('1 كوب\n25 جنيه'));
-    await tester.pump();
-    await tester.tap(find.text('كاش'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('ضع 25 جنيه في الماكينة ثم اضغط تم الدفع'), findsOneWidget);
-    expect(find.text('جاري تحضير العصير'), findsNothing);
+    // Payment page: auto cash/QR, no manual confirm button.
+    expect(find.text('تم الدفع'), findsNothing);
+    expect(find.textContaining('كاش'), findsWidgets);
+    expect(find.text('QR'), findsOneWidget);
   });
 
   test('checkout URL uses the Egypt Paymob page', () {

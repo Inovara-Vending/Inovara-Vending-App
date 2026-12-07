@@ -5,6 +5,37 @@ import 'package:http/http.dart' as http;
 
 import 'cloud_session.dart';
 
+class CloudPayment {
+  const CloudPayment({
+    required this.uuid,
+    required this.checkoutUrl,
+    required this.status,
+    required this.saleRecorded,
+  });
+
+  final String uuid;
+  final String checkoutUrl;
+  final String status;
+  final bool saleRecorded;
+
+  bool get paid => status == 'paid';
+
+  factory CloudPayment.fromBody(Map<String, dynamic> body) {
+    final data = body['data'] is Map
+        ? Map<String, dynamic>.from(body['data'] as Map)
+        : <String, dynamic>{};
+    final payment = data['payment'] is Map
+        ? Map<String, dynamic>.from(data['payment'] as Map)
+        : data;
+    return CloudPayment(
+      uuid: payment['uuid']?.toString() ?? payment['id']?.toString() ?? '',
+      checkoutUrl: data['checkout_url']?.toString() ?? payment['checkout_url']?.toString() ?? '',
+      status: payment['payment_status']?.toString() ?? payment['status']?.toString() ?? 'pending',
+      saleRecorded: payment['sale_recorded'] == true,
+    );
+  }
+}
+
 class CloudApi {
   CloudApi(this.session);
 
@@ -140,6 +171,57 @@ class CloudApi {
       final body = _decode(response);
       throw Exception(body['message']?.toString() ?? 'Sale sync failed');
     }
+  }
+
+  Future<CloudPayment> startPayment({
+    required int cups,
+    required int amountEgp,
+  }) async {
+    if (!session.isJoined || session.apiBaseUrl == null) {
+      throw Exception('Not joined');
+    }
+    final response = await http
+        .post(
+          _uri(session.apiBaseUrl!, '/payments'),
+          headers: _headers(),
+          body: jsonEncode(<String, Object?>{
+            'cups': cups,
+            'amount_egp': amountEgp,
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
+    final body = _decode(response);
+    if (response.statusCode == 401) {
+      await session.clear();
+    }
+    if (response.statusCode >= 400 || body['status'] != true) {
+      throw Exception(body['message']?.toString() ?? 'QR checkout failed');
+    }
+    final payment = CloudPayment.fromBody(body);
+    if (payment.checkoutUrl.isEmpty || payment.uuid.isEmpty) {
+      throw Exception('QR checkout failed');
+    }
+    return payment;
+  }
+
+  Future<CloudPayment> paymentStatus(String uuid) async {
+    if (!session.isJoined || session.apiBaseUrl == null) {
+      throw Exception('Not joined');
+    }
+    final response = await http
+        .get(
+          _uri(session.apiBaseUrl!, '/payments/$uuid'),
+          headers: _headers(),
+        )
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode == 401) {
+      await session.clear();
+    }
+    if (response.statusCode >= 400 || body['status'] != true) {
+      throw Exception(body['message']?.toString() ?? 'Payment status failed');
+    }
+    return CloudPayment.fromBody(body);
   }
 
   Map<String, String> _headers() {

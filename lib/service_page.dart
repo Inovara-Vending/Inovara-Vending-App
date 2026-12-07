@@ -25,7 +25,9 @@ class _ServicePageState extends State<ServicePage> {
   StreamSubscription<String>? _logs;
   final List<String> _history = <String>[];
   final Map<String, String> _actionStatus = <String, String>{};
-  final TextEditingController _apiBase = TextEditingController(text: 'http://127.0.0.1:8000/api/v1/device');
+  final TextEditingController _apiBase = TextEditingController(
+    text: 'https://vending-api.inovara.net/api/v1/device',
+  );
   final TextEditingController _machineUser = TextEditingController(text: 'machine_demo');
   final TextEditingController _machinePass = TextEditingController(text: 'machine123');
   bool _busy = false;

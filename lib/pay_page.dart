@@ -49,8 +49,10 @@ class _PayPageState extends State<PayPage> {
   bool _paid = false;
   bool _finishing = false;
   bool _cashArmed = false;
+  bool _saleAlreadyRecorded = false;
   int _inserted = 0;
-  int _secondsLeft = 120;
+  int _secondsLeft = 180;
+  String? _qrHint;
 
   KioskText get t => KioskText(widget.lang);
 
@@ -184,16 +186,55 @@ class _PayPageState extends State<PayPage> {
   }
 
   Future<void> _startQr(MachineConfig config, int amount) async {
-    final missing = config.missingPaymobFields.where((item) => item != 'سعر الكوب بالجنيه').toList();
-    if (!config.paymobReady || amount <= 0) {
-      if (missing.isNotEmpty && mounted) {
-        setState(() {
-          // Cash can still work; show QR gap quietly.
-          if (_payment == null) {
-            _message = t.insertOrScan;
-          }
-        });
+    if (amount <= 0) {
+      return;
+    }
+    final cloud = widget.cloud;
+    if (cloud != null) {
+      try {
+        await cloud.session.load();
+      } on Object {
+        // Preferences can be unavailable; a session already in memory still counts.
       }
+    }
+    if (cloud != null && cloud.session.isJoined) {
+      try {
+        final remote = await cloud.api.startPayment(cups: widget.cups, amountEgp: amount);
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          _payment = QrPayment(
+            checkoutUrl: remote.checkoutUrl,
+            reference: remote.uuid,
+            fromBackend: true,
+          );
+          _qrHint = null;
+          _message = t.waitingQr;
+        });
+        _poll = Timer.periodic(const Duration(seconds: 3), (_) => _checkQr());
+      } on Exception catch (error) {
+        final detail = error.toString().replaceFirst('Exception: ', '');
+        if (mounted) {
+          setState(() {
+            _qrHint = detail;
+            _message = t.insertOrScan;
+          });
+        }
+        unawaited(
+          cloud.reportIssue(
+            type: 'payment',
+            level: 'error',
+            title: 'QR payment failed',
+            message: detail,
+            code: 'QR_FAILED',
+          ),
+        );
+      }
+      return;
+    }
+
+    if (!config.paymobReady) {
       return;
     }
     try {
@@ -203,19 +244,24 @@ class _PayPageState extends State<PayPage> {
       }
       setState(() {
         _payment = payment;
+        _qrHint = null;
         _message = t.waitingQr;
       });
-      _poll = Timer.periodic(const Duration(seconds: 2), (_) => _checkQr());
+      _poll = Timer.periodic(const Duration(seconds: 3), (_) => _checkQr());
     } on Exception catch (error) {
+      final detail = error.toString().replaceFirst('Exception: ', '');
       if (mounted) {
-        setState(() => _message = '${t.insertOrScan}\n$error');
+        setState(() {
+          _qrHint = detail;
+          _message = t.insertOrScan;
+        });
       }
       unawaited(
         widget.cloud?.reportIssue(
               type: 'payment',
               level: 'error',
               title: 'QR payment failed',
-              message: error.toString(),
+              message: detail,
               code: 'QR_FAILED',
             ) ??
             Future<void>.value(),
@@ -230,6 +276,14 @@ class _PayPageState extends State<PayPage> {
       return;
     }
     try {
+      if (payment.fromBackend) {
+        final status = await widget.cloud?.api.paymentStatus(payment.reference);
+        if (status != null && status.paid && mounted) {
+          _saleAlreadyRecorded = status.saleRecorded;
+          await _completePaid();
+        }
+        return;
+      }
       final paid = await PaymobClient(config).isPaid(payment.reference);
       if (paid && mounted) {
         await _completePaid();
@@ -259,15 +313,18 @@ class _PayPageState extends State<PayPage> {
         ? 'cash'
         : 'qr';
     final amountPaid = amountFromConfig;
-    unawaited(
-      widget.cloud?.reportSale(
-            cups: widget.cups,
-            amountEgp: amountPaid,
-            method: method,
-            externalReference: _payment?.reference,
-          ) ??
-          Future<void>.value(),
-    );
+    final backendOwnsSale = method == 'qr' && _payment?.fromBackend == true && _saleAlreadyRecorded;
+    if (!backendOwnsSale) {
+      unawaited(
+        widget.cloud?.reportSale(
+              cups: widget.cups,
+              amountEgp: amountPaid,
+              method: method,
+              externalReference: _payment?.reference,
+            ) ??
+            Future<void>.value(),
+      );
+    }
     final navigator = Navigator.of(context);
     await _vend();
     if (mounted) {
@@ -526,7 +583,7 @@ class _PayPageState extends State<PayPage> {
           const Icon(Icons.qr_code_2, size: 72, color: Color(0xFF98A2B3)),
           const SizedBox(height: 12),
           Text(
-            t.paymobMissing,
+            _qrHint ?? t.paymobMissing,
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 14, color: Color(0xFF667085)),
           ),

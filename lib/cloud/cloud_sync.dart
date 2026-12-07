@@ -5,6 +5,7 @@ import '../machine/serial_link.dart';
 import '../payment/paymob.dart';
 import 'cloud_api.dart';
 import 'cloud_session.dart';
+import 'kiosk_screen.dart';
 
 /// Keeps the kiosk joined to Inovara SaaS via heartbeat + sale uploads.
 class CloudSync {
@@ -21,6 +22,10 @@ class CloudSync {
   Timer? _heartbeat;
   bool _fault = false;
   bool cashArmed = false;
+  String? statusMessage;
+  void Function()? onConfigApplied;
+  String? _lastIssueKey;
+  DateTime? _lastIssueAt;
 
   Future<void> start() async {
     await session.load();
@@ -39,15 +44,61 @@ class CloudSync {
       return;
     }
     try {
-      await api.heartbeat(
+      final body = await api.heartbeat(
         appVersion: kioskVersion,
         serialAlive: link.machineAlive,
         cashArmed: cashArmed,
         hasFault: _fault,
-        message: link.lastFrame.isEmpty ? null : link.lastFrame,
+        message: statusMessage,
+        meta: <String, Object?>{
+          'port': link.port,
+          'machine_alive': link.machineAlive,
+          'last_frame': link.lastFrame,
+        },
       );
+      final data = body['data'];
+      if (data is Map) {
+        final config = data['config'];
+        if (config is Map) {
+          final remote = Map<String, dynamic>.from(config);
+          await session.saveRemoteConfig(remote);
+          await KioskScreenStore.instance.apply(remote, apiBaseUrl: session.apiBaseUrl);
+          onConfigApplied?.call();
+        }
+      }
     } on Exception {
       // Offline tablets should keep vending locally.
+    }
+  }
+
+  Future<void> reportIssue({
+    required String type,
+    required String level,
+    required String title,
+    String? message,
+    String? code,
+  }) async {
+    final key = '$type|$level|$code|$title|${message ?? ''}';
+    final now = DateTime.now();
+    if (_lastIssueKey == key && _lastIssueAt != null && now.difference(_lastIssueAt!) < const Duration(minutes: 10)) {
+      return;
+    }
+    _lastIssueKey = key;
+    _lastIssueAt = now;
+    try {
+      await api.reportEvent(
+        type: type,
+        level: level,
+        title: title,
+        message: message,
+        code: code,
+        meta: <String, Object?>{
+          'port': link.port,
+          'app_version': kioskVersion,
+        },
+      );
+    } on Exception {
+      // The next heartbeat still carries the latest status.
     }
   }
 

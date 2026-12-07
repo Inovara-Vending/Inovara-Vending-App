@@ -51,15 +51,16 @@ class CloudApi {
     return data;
   }
 
-  Future<void> heartbeat({
+  Future<Map<String, dynamic>> heartbeat({
     required String appVersion,
     required bool serialAlive,
     required bool cashArmed,
     required bool hasFault,
     String? message,
+    Map<String, Object?>? meta,
   }) async {
     if (!session.isJoined || session.apiBaseUrl == null) {
-      return;
+      return <String, dynamic>{};
     }
     final response = await http
         .post(
@@ -72,6 +73,39 @@ class CloudApi {
             'has_fault': hasFault,
             'status': hasFault ? 'fault' : 'online',
             'message': message,
+            'meta': meta,
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode == 401) {
+      await session.clear();
+      return <String, dynamic>{};
+    }
+    return _decode(response);
+  }
+
+  Future<void> reportEvent({
+    required String type,
+    required String level,
+    required String title,
+    String? message,
+    String? code,
+    Map<String, Object?>? meta,
+  }) async {
+    if (!session.isJoined || session.apiBaseUrl == null) {
+      return;
+    }
+    final response = await http
+        .post(
+          _uri(session.apiBaseUrl!, '/events'),
+          headers: _headers(),
+          body: jsonEncode(<String, Object?>{
+            'type': type,
+            'level': level,
+            'title': title,
+            'message': message,
+            'code': code,
+            'meta': meta,
           }),
         )
         .timeout(const Duration(seconds: 10));

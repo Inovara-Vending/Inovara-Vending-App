@@ -20,7 +20,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('اضغط للشراء'), findsOneWidget);
-    expect(find.textContaining('2.2.0'), findsOneWidget);
+    expect(find.textContaining('2.3.0'), findsOneWidget);
     await tester.tap(find.text('اضغط للشراء'));
     await tester.pump();
 
@@ -36,6 +36,49 @@ void main() {
     expect(find.text('تم الدفع'), findsNothing);
     expect(find.textContaining('كاش'), findsWidgets);
     expect(find.text('QR'), findsOneWidget);
+  });
+
+  testWidgets('order button stays pinned on a short landscape screen', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(960, 540);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const InovaraVendingApp());
+    await tester.pump(const Duration(milliseconds: 1200));
+    await tester.pump();
+
+    expect(find.text('اضغط للشراء'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('اضغط للشراء'));
+    await tester.pump();
+    expect(find.text('اختر الأكواب'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('اختر الأكواب'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('QR'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('narrow portrait keeps the order button on screen', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(480, 854);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const InovaraVendingApp());
+    await tester.pump(const Duration(milliseconds: 1200));
+    await tester.pump();
+
+    expect(find.text('اضغط للشراء'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('اضغط للشراء'));
+    await tester.pump();
+    expect(find.text('اختر الأكواب'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   test('checkout URL uses the Egypt Paymob page', () {

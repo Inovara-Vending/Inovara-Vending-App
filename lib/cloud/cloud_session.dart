@@ -51,6 +51,12 @@ class CloudSession {
     await prefs.setString(_configKey, jsonEncode(remoteConfig));
   }
 
+  Future<void> saveRemoteConfig(Map<String, dynamic> config) async {
+    final prefs = await SharedPreferences.getInstance();
+    remoteConfig = config;
+    await prefs.setString(_configKey, jsonEncode(remoteConfig));
+  }
+
   Future<void> clear() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_tokenKey);

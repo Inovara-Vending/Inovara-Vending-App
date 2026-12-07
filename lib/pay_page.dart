@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'cloud/cloud_sync.dart';
+import 'cloud/kiosk_screen.dart';
 import 'l10n/kiosk_text.dart';
 import 'machine/orange_protocol.dart';
 import 'machine/serial_link.dart';
@@ -168,6 +169,18 @@ class _PayPageState extends State<PayPage> {
       _cashState = armed ? t.cashReady : t.cashOffline;
       _message = armed ? t.cashReady : '${t.insertOrScan}\n${t.cashOffline}';
     });
+    if (!armed) {
+      unawaited(
+        widget.cloud?.reportIssue(
+              type: 'cash',
+              level: 'warning',
+              title: 'Cash acceptor not connected',
+              message: t.cashOffline,
+              code: 'CASH_OFFLINE',
+            ) ??
+            Future<void>.value(),
+      );
+    }
   }
 
   Future<void> _startQr(MachineConfig config, int amount) async {
@@ -197,6 +210,16 @@ class _PayPageState extends State<PayPage> {
       if (mounted) {
         setState(() => _message = '${t.insertOrScan}\n$error');
       }
+      unawaited(
+        widget.cloud?.reportIssue(
+              type: 'payment',
+              level: 'error',
+              title: 'QR payment failed',
+              message: error.toString(),
+              code: 'QR_FAILED',
+            ) ??
+            Future<void>.value(),
+      );
     }
   }
 
@@ -270,6 +293,16 @@ class _PayPageState extends State<PayPage> {
       setState(() => _message = t.preparing);
     } on Exception catch (error) {
       setState(() => _message = error.toString());
+      unawaited(
+        widget.cloud?.reportIssue(
+              type: 'vend',
+              level: 'error',
+              title: 'Cup was not dispensed',
+              message: error.toString(),
+              code: 'VEND_FAILED',
+            ) ??
+            Future<void>.value(),
+      );
     }
   }
 
@@ -287,110 +320,129 @@ class _PayPageState extends State<PayPage> {
     final remaining = (amount - _inserted).clamp(0, amount);
     final paidVisual = _paid || _inserted >= amount;
 
+    final size = MediaQuery.sizeOf(context);
+    final short = size.height < 720;
+    final narrow = size.width < 720;
+    final pad = narrow ? 12.0 : 16.0;
+
     return Directionality(
       textDirection: widget.lang == AppLang.ar ? TextDirection.rtl : TextDirection.ltr,
       child: Scaffold(
         body: Stack(
           fit: StackFit.expand,
           children: <Widget>[
-            Image.asset('assets/brand/background.jpg', fit: BoxFit.cover),
+            const KioskPhoto(slot: 'background', asset: 'assets/brand/background.jpg'),
             Container(color: Colors.black.withValues(alpha: 0.18)),
             SafeArea(
-              child: Column(
-                children: <Widget>[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                    child: Row(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(pad, 8, pad, short ? 8 : 16),
+                child: Column(
+                  children: <Widget>[
+                    Row(
                       children: <Widget>[
                         Material(
-                          color: const Color(0xFF1B8F4A),
+                          color: KioskScreenStore.instance.screen.ribbon,
                           shape: const CircleBorder(),
                           child: InkWell(
                             customBorder: const CircleBorder(),
                             onTap: () => Navigator.of(context).pop(false),
-                            child: const SizedBox(
-                              width: 56,
-                              height: 56,
-                              child: Icon(Icons.arrow_back, color: Colors.white),
+                            child: SizedBox(
+                              width: short ? 44 : 56,
+                              height: short ? 44 : 56,
+                              child: Icon(Icons.arrow_back, color: Colors.white, size: short ? 22 : 28),
                             ),
                           ),
                         ),
                         const Spacer(),
                         Text(
                           '${_secondsLeft}s',
-                          style: const TextStyle(
+                          style: TextStyle(
                             color: Colors.white,
-                            fontSize: 22,
+                            fontSize: short ? 18 : 22,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      Text(
-                        t.priceLabel(amount),
-                        style: const TextStyle(
-                          color: Color(0xFF7CFFB2),
-                          fontSize: 40,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: paidVisual ? const Color(0xFF067647) : const Color(0xFFFFD60A),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          paidVisual ? t.paid : t.unpaid,
-                          style: TextStyle(
-                            color: paidVisual ? Colors.white : const Color(0xFF3C1518),
-                            fontWeight: FontWeight.w800,
-                            fontSize: 16,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    t.dontLeave,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.white, fontSize: 16),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _message,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 16),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                    SizedBox(height: short ? 6 : 12),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
                       child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
                         children: <Widget>[
-                          Expanded(child: _panel(_cashPanel(amount, remaining))),
+                          Text(
+                            t.priceLabel(amount),
+                            style: TextStyle(
+                              color: const Color(0xFF7CFFB2),
+                              fontSize: short ? 28 : 40,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
                           const SizedBox(width: 12),
-                          Expanded(child: _panel(_qrPanel())),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: paidVisual ? const Color(0xFF067647) : const Color(0xFFFFD60A),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              paidVisual ? t.paid : t.unpaid,
+                              style: TextStyle(
+                                color: paidVisual ? Colors.white : const Color(0xFF3C1518),
+                                fontWeight: FontWeight.w800,
+                                fontSize: short ? 14 : 16,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-                    child: Text(
-                      t.insertOrScan,
+                    SizedBox(height: short ? 4 : 8),
+                    Text(
+                      t.dontLeave,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white, fontSize: 16),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: Colors.white, fontSize: short ? 13 : 16),
                     ),
-                  ),
-                ],
+                    SizedBox(height: short ? 4 : 8),
+                    Text(
+                      _message,
+                      textAlign: TextAlign.center,
+                      maxLines: short ? 2 : 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: Colors.white, fontSize: short ? 14 : 18, fontWeight: FontWeight.w600),
+                    ),
+                    SizedBox(height: short ? 8 : 16),
+                    Expanded(
+                      child: narrow
+                          ? Column(
+                              children: <Widget>[
+                                Expanded(child: _panel(_cashPanel(amount, remaining))),
+                                const SizedBox(height: 10),
+                                Expanded(child: _panel(_qrPanel())),
+                              ],
+                            )
+                          : Row(
+                              children: <Widget>[
+                                Expanded(child: _panel(_cashPanel(amount, remaining))),
+                                const SizedBox(width: 12),
+                                Expanded(child: _panel(_qrPanel())),
+                              ],
+                            ),
+                    ),
+                    Padding(
+                      padding: EdgeInsets.only(top: short ? 6 : 10),
+                      child: Text(
+                        t.insertOrScan,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Colors.white, fontSize: short ? 13 : 16),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ],
@@ -486,12 +538,19 @@ class _PayPageState extends State<PayPage> {
         Text(t.qr, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: Color(0xFF1E6FE8))),
         const SizedBox(height: 8),
         Expanded(
-          child: Center(
-            child: QrImageView(
-              data: _payment!.checkoutUrl,
-              size: 200,
-              backgroundColor: Colors.white,
-            ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final qrSize = constraints.maxWidth < constraints.maxHeight
+                  ? constraints.maxWidth
+                  : constraints.maxHeight;
+              return Center(
+                child: QrImageView(
+                  data: _payment!.checkoutUrl,
+                  size: qrSize.clamp(96, 280),
+                  backgroundColor: Colors.white,
+                ),
+              );
+            },
           ),
         ),
         Text(t.waitingQr, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)),

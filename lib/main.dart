@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'app_version.dart';
 import 'cloud/cloud_sync.dart';
+import 'cloud/kiosk_screen.dart';
 import 'l10n/kiosk_text.dart';
 import 'machine/orange_protocol.dart';
 import 'machine/serial_link.dart';
@@ -66,6 +67,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   bool _fault = false;
 
   KioskText get t => KioskText(_lang);
+  KioskScreen get screen => KioskScreenStore.instance.screen;
 
   @override
   void initState() {
@@ -79,6 +81,18 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       }
       final text = describeFrame(frame);
       final fault = _faultFrom(frame);
+      _cloud.statusMessage = text;
+      if (fault != null && fault != _fault) {
+        unawaited(
+          _cloud.reportIssue(
+            type: 'fault',
+            level: fault ? 'error' : 'info',
+            title: fault ? 'Machine fault' : 'Fault cleared',
+            message: text,
+            code: fault ? 'MACHINE_FAULT' : 'FAULT_CLEARED',
+          ),
+        );
+      }
       setState(() {
         _status = text;
         if (fault != null) {
@@ -91,6 +105,12 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       }
     });
     _logs = _link.log.listen((_) {});
+    KioskScreenStore.instance.addListener(_onScreen);
+    _cloud.onConfigApplied = () {
+      if (mounted) {
+        unawaited(_loadConfig());
+      }
+    };
     _loadConfig();
     _connectDefault();
     unawaited(_cloud.start());
@@ -101,8 +121,18 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     final local = await MachineConfig.load();
     await _cloud.session.load();
     final config = _cloud.mergeConfig(local);
+    await KioskScreenStore.instance.apply(
+      _cloud.session.remoteConfig,
+      apiBaseUrl: _cloud.session.apiBaseUrl ?? config.apiBaseUrl,
+    );
     if (mounted) {
       setState(() => _config = config);
+    }
+  }
+
+  void _onScreen() {
+    if (mounted) {
+      setState(() {});
     }
   }
 
@@ -122,10 +152,12 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           return;
         }
         if (alive) {
+          final ready = _lang == AppLang.ar ? 'الماكينة جاهزة على $port' : 'Machine ready on $port';
           setState(() {
-            _status = _lang == AppLang.ar ? 'الماكينة جاهزة على $port' : 'Machine ready on $port';
+            _status = ready;
             _fault = false;
           });
+          _cloud.statusMessage = ready;
           return;
         }
         openedWithoutReply ??= port;
@@ -133,18 +165,40 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         if (mounted) {
           setState(() => _status = '$port: $error');
         }
+        _cloud.statusMessage = '$port: $error';
       }
     }
     if (!mounted) {
       return;
     }
     if (openedWithoutReply != null) {
+      final message = _lang == AppLang.ar
+          ? 'المنفذ $openedWithoutReply مفتوح — الماكينة مش رادة'
+          : 'Port $openedWithoutReply open — no reply';
       setState(() {
-        _status = _lang == AppLang.ar
-            ? 'المنفذ $openedWithoutReply مفتوح — الماكينة مش رادة'
-            : 'Port $openedWithoutReply open — no reply';
+        _status = message;
         _fault = false;
       });
+      _cloud.statusMessage = message;
+      unawaited(
+        _cloud.reportIssue(
+          type: 'serial',
+          level: 'warning',
+          title: 'Serial port opened without reply',
+          message: message,
+          code: 'SERIAL_NO_REPLY',
+        ),
+      );
+    } else {
+      unawaited(
+        _cloud.reportIssue(
+          type: 'serial',
+          level: 'error',
+          title: 'Serial disconnected',
+          message: _status,
+          code: 'SERIAL_DISCONNECTED',
+        ),
+      );
     }
   }
 
@@ -159,13 +213,14 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     } else if (step == KioskStep.done) {
       _timer = Timer(const Duration(seconds: 4), () => _enter(KioskStep.sleep));
     } else if (step == KioskStep.shop) {
-      _timer = Timer(const Duration(seconds: 90), () => _enter(KioskStep.sleep));
+      _timer = Timer(Duration(seconds: screen.shopIdleSeconds), () => _enter(KioskStep.sleep));
     }
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    KioskScreenStore.instance.removeListener(_onScreen);
     _frames?.cancel();
     _logs?.cancel();
     _pulse.dispose();
@@ -258,35 +313,59 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     );
   }
 
+  _KioskScale get _ui => _KioskScale(MediaQuery.sizeOf(context));
+
   Widget _brandHeader({bool light = false}) {
+    final ui = _ui;
     final color = light ? Colors.white : const Color(0xFF3C1518);
+    final logo = KioskScreenStore.instance.fileFor('logo');
     return Column(
       children: <Widget>[
-        Text(
-          t.brand,
-          style: TextStyle(
-            color: light ? Colors.white : const Color(0xFFC1121F),
-            fontSize: 42,
+        if (logo != null) ...<Widget>[
+          ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: Image.file(logo, height: ui.dp(ui.short ? 48 : 72), fit: BoxFit.contain),
+          ),
+          SizedBox(height: ui.gap(8)),
+        ],
+        _scaledLine(
+          screen.brandName,
+          TextStyle(
+            color: light ? Colors.white : screen.primary,
+            fontSize: ui.dp(ui.short ? 30 : 42),
             fontWeight: FontWeight.w900,
             height: 1.05,
-            letterSpacing: 0.5,
           ),
         ),
-        Text(
-          'GO',
-          style: TextStyle(
-            color: light ? const Color(0xFF7CFFB2) : const Color(0xFF1B8F4A),
-            fontSize: 28,
+        _scaledLine(
+          screen.brandAccent,
+          TextStyle(
+            color: light ? const Color(0xFF7CFFB2) : screen.ribbon,
+            fontSize: ui.dp(ui.short ? 20 : 28),
             fontWeight: FontWeight.w800,
-            letterSpacing: 4,
+            letterSpacing: screen.brandAccent.length <= 4 ? 4 : 0,
           ),
         ),
-        Text(t.byInovara, style: TextStyle(color: color.withValues(alpha: 0.85), fontSize: 14)),
+        _scaledLine(
+          screen.byline,
+          TextStyle(color: color.withValues(alpha: 0.85), fontSize: ui.dp(14)),
+        ),
       ],
     );
   }
 
+  Widget _scaledLine(String text, TextStyle style) {
+    return SizedBox(
+      width: double.infinity,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(text, textAlign: TextAlign.center, maxLines: 1, style: style),
+      ),
+    );
+  }
+
   Widget _statusChip() {
+    final ui = _ui;
     return Material(
       color: _healthColor.withValues(alpha: 0.92),
       borderRadius: BorderRadius.circular(22),
@@ -294,19 +373,29 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         onLongPress: _openService,
         borderRadius: BorderRadius.circular(22),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          padding: EdgeInsets.symmetric(horizontal: ui.dp(12), vertical: ui.dp(8)),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Text(_health, style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700)),
-              Text('${t.version} $kioskVersion', style: const TextStyle(color: Colors.white, fontSize: 13)),
+              Text(
+                _health,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: Colors.white, fontSize: ui.dp(14), fontWeight: FontWeight.w700),
+              ),
+              Text(
+                '${t.version} $kioskVersion',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: Colors.white, fontSize: ui.dp(12)),
+              ),
               if (_status.isNotEmpty)
                 Text(
                   _status,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  style: TextStyle(color: Colors.white70, fontSize: ui.dp(11)),
                 ),
             ],
           ),
@@ -322,7 +411,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         onTap: () => setState(() => _lang = value),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          padding: EdgeInsets.symmetric(horizontal: _ui.dp(14), vertical: _ui.dp(8)),
           decoration: BoxDecoration(
             color: selected ? Colors.white : Colors.white.withValues(alpha: 0.22),
             borderRadius: BorderRadius.circular(22),
@@ -331,9 +420,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           child: Text(
             label,
             style: TextStyle(
-              color: selected ? const Color(0xFFE85D04) : Colors.white,
+              color: selected ? screen.primary : Colors.white,
               fontWeight: FontWeight.w800,
-              fontSize: 16,
+              fontSize: _ui.dp(15),
             ),
           ),
         ),
@@ -352,35 +441,44 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   Widget _backCircle(VoidCallback onPressed) {
     return Material(
-      color: const Color(0xFF1B8F4A),
+      color: screen.ribbon,
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onPressed,
-        child: const SizedBox(
-          width: 56,
-          height: 56,
-          child: Icon(Icons.arrow_back, color: Colors.white, size: 28),
+        child: SizedBox(
+          width: _ui.dp(52),
+          height: _ui.dp(52),
+          child: Icon(Icons.arrow_back, color: Colors.white, size: _ui.dp(26)),
         ),
       ),
     );
   }
 
   Widget _splash() {
+    final ui = _ui;
     return Scaffold(
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          Image.asset('assets/brand/background.jpg', fit: BoxFit.cover),
+          const KioskPhoto(slot: 'background', asset: 'assets/brand/background.jpg'),
           Container(color: Colors.black.withValues(alpha: 0.25)),
-          Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                _brandHeader(light: true),
-                const SizedBox(height: 24),
-                Text(t.starting, style: const TextStyle(color: Colors.white, fontSize: 24)),
-              ],
+          SafeArea(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: ui.dp(24)),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _brandHeader(light: true),
+                  SizedBox(height: ui.gap(24)),
+                  Text(
+                    t.starting,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white, fontSize: ui.dp(24)),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
@@ -390,11 +488,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   Widget _sleep() {
     final config = _config;
+    final ui = _ui;
+    final cta = _lang == AppLang.ar ? screen.sleepCtaAr : screen.sleepCtaEn;
     return Scaffold(
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          Image.asset('assets/brand/sleep_contact.jpg', fit: BoxFit.cover),
+          const KioskPhoto(slot: 'sleep', asset: 'assets/brand/sleep_contact.jpg'),
           Container(
             decoration: BoxDecoration(
               gradient: LinearGradient(
@@ -403,96 +503,78 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 colors: <Color>[
                   Colors.black.withValues(alpha: 0.15),
                   Colors.transparent,
-                  Colors.black.withValues(alpha: 0.35),
+                  Colors.black.withValues(alpha: 0.45),
                 ],
               ),
             ),
           ),
           SafeArea(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: constraints.maxHeight - 28),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            _statusChip(),
-                            const Spacer(),
-                            _langToggle(),
-                          ],
-                        ),
-                        SizedBox(height: constraints.maxHeight > 700 ? 48 : 20),
-                        FadeTransition(
-                          opacity: Tween<double>(begin: 0.75, end: 1).animate(_pulse),
-                          child: ScaleTransition(
-                            scale: Tween<double>(begin: 0.96, end: 1.04).animate(_pulse),
-                            child: Container(
-                              width: 96,
-                              height: 96,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: const Color(0xFF25D366),
-                                boxShadow: <BoxShadow>[
-                                  BoxShadow(
-                                    color: const Color(0xFF25D366).withValues(alpha: 0.45),
-                                    blurRadius: 28,
-                                    spreadRadius: 6,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(12)),
+              child: Column(
+                children: <Widget>[
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Flexible(child: _statusChip()),
+                      SizedBox(width: ui.dp(8)),
+                      _langToggle(),
+                    ],
+                  ),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        return SingleChildScrollView(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: <Widget>[
+                                FadeTransition(
+                                  opacity: Tween<double>(begin: 0.75, end: 1).animate(_pulse),
+                                  child: ScaleTransition(
+                                    scale: Tween<double>(begin: 0.96, end: 1.04).animate(_pulse),
+                                    child: _sleepHero(),
                                   ),
-                                ],
-                              ),
-                              child: const Icon(Icons.chat, color: Colors.white, size: 48),
+                                ),
+                                SizedBox(height: ui.gap(12)),
+                                Text(
+                                  _lang == AppLang.ar ? screen.sleepHeadlineAr : screen.sleepHeadlineEn,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: ui.dp(ui.short ? 16 : 20),
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                SizedBox(height: ui.gap(12)),
+                                _contactPill(Icons.phone, config?.supportPhone ?? '01116392600', t.phone),
+                                SizedBox(height: ui.gap(8)),
+                                _contactPill(Icons.chat, config?.supportPhone ?? '01116392600', t.whatsapp),
+                                SizedBox(height: ui.gap(8)),
+                                _contactPill(Icons.email_outlined, config?.supportEmail ?? 'support@inovara.net', t.email),
+                                SizedBox(height: ui.gap(16)),
+                                Text(
+                                  screen.freshLabel,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: ui.dp(ui.short ? 20 : 26),
+                                    fontWeight: FontWeight.w800,
+                                    shadows: const <Shadow>[Shadow(blurRadius: 8, color: Colors.black45)],
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 14),
-                        Text(
-                          t.alwaysWithYou,
-                          style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 14),
-                        _contactPill(Icons.phone, config?.supportPhone ?? '01116392600', t.phone),
-                        const SizedBox(height: 8),
-                        _contactPill(Icons.chat, config?.supportPhone ?? '01116392600', t.whatsapp),
-                        const SizedBox(height: 8),
-                        _contactPill(Icons.email_outlined, config?.supportEmail ?? 'support@inovara.net', t.email),
-                        const SizedBox(height: 24),
-                        Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Text(
-                                t.fresh,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 26,
-                                  fontWeight: FontWeight.w800,
-                                  shadows: <Shadow>[Shadow(blurRadius: 8, color: Colors.black45)],
-                                ),
-                              ),
-                            ),
-                            ScaleTransition(
-                              scale: Tween<double>(begin: 0.98, end: 1.03).animate(_pulse),
-                              child: FilledButton(
-                                onPressed: () => _enter(KioskStep.shop),
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: const Color(0xFF1E6FE8),
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                                ),
-                                child: Text(t.pressToBuy, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
+                        );
+                      },
                     ),
                   ),
-                );
-              },
+                  SizedBox(height: ui.gap(12)),
+                  _orderButton(label: cta, onPressed: () => _enter(KioskStep.shop)),
+                ],
+              ),
             ),
           ),
         ],
@@ -500,10 +582,69 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     );
   }
 
-  Widget _contactPill(IconData icon, String value, String label) {
+  Widget _orderButton({required String label, required VoidCallback onPressed}) {
+    final ui = _ui;
+    return SizedBox(
+      width: double.infinity,
+      height: ui.short ? 56 : 72,
+      child: FilledButton(
+        onPressed: onPressed,
+        style: FilledButton.styleFrom(
+          backgroundColor: screen.buy,
+          foregroundColor: Colors.white,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: ui.dp(ui.short ? 20 : 26), fontWeight: FontWeight.w800),
+        ),
+      ),
+    );
+  }
+
+  Widget _sleepHero() {
+    final hero = KioskScreenStore.instance.fileFor('sleep_hero');
+    final size = _ui.dp(_ui.short ? 72 : 96);
+    if (hero != null) {
+      final heroSize = _ui.dp(_ui.short ? 88 : 120);
+      return Container(
+        width: heroSize,
+        height: heroSize,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: Colors.white, width: 3),
+          boxShadow: const <BoxShadow>[BoxShadow(color: Colors.black38, blurRadius: 18)],
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Image.file(hero, fit: BoxFit.cover),
+      );
+    }
     return Container(
-      width: 320,
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: const Color(0xFF25D366),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: const Color(0xFF25D366).withValues(alpha: 0.45),
+            blurRadius: 28,
+            spreadRadius: 6,
+          ),
+        ],
+      ),
+      child: Icon(Icons.chat, color: Colors.white, size: _ui.dp(_ui.short ? 34 : 48)),
+    );
+  }
+
+  Widget _contactPill(IconData icon, String value, String label) {
+    final ui = _ui;
+    return Container(
+      width: double.infinity,
+      constraints: BoxConstraints(maxWidth: ui.narrow ? double.infinity : 420),
+      padding: EdgeInsets.symmetric(horizontal: ui.dp(16), vertical: ui.dp(10)),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.22),
         borderRadius: BorderRadius.circular(28),
@@ -511,14 +652,19 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       ),
       child: Row(
         children: <Widget>[
-          Icon(icon, color: Colors.white, size: 26),
-          const SizedBox(width: 12),
+          Icon(icon, color: Colors.white, size: ui.dp(24)),
+          SizedBox(width: ui.dp(12)),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(value, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700)),
-                Text(label, style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: 13)),
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: Colors.white, fontSize: ui.dp(16), fontWeight: FontWeight.w700),
+                ),
+                Text(label, style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: ui.dp(12))),
               ],
             ),
           ),
@@ -529,107 +675,115 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   Widget _shop() {
     final config = _config;
+    final ui = _ui;
+    final orderLabel = _lang == AppLang.ar ? screen.chooseCupsAr : screen.chooseCupsEn;
+    final imageHeight = (ui.height * (ui.short ? 0.22 : 0.28)).clamp(120.0, 300.0);
+    final badge = ui.dp(ui.short ? 72 : 96);
     return Scaffold(
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          Image.asset('assets/brand/background.jpg', fit: BoxFit.cover),
+          const KioskPhoto(slot: 'background', asset: 'assets/brand/background.jpg'),
           SafeArea(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final tall = constraints.maxHeight >= 700;
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: constraints.maxHeight - 16),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(12)),
+              child: Column(
+                children: <Widget>[
+                  if (ui.narrow)
+                    Column(
                       children: <Widget>[
                         Row(
                           children: <Widget>[
                             _backCircle(() => _enter(KioskStep.sleep)),
-                            const SizedBox(width: 12),
-                            Expanded(child: _brandHeader()),
-                            _statusChip(),
+                            SizedBox(width: ui.dp(8)),
+                            Expanded(child: _statusChip()),
                           ],
                         ),
-                        const SizedBox(height: 8),
-                        _ribbon(t.juice),
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          height: tall ? 280 : 180,
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(24),
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: <Widget>[
-                                Image.asset('assets/brand/product.jpg', fit: BoxFit.cover),
-                                Align(
-                                  alignment: Alignment.centerRight,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16),
-                                    child: Container(
-                                      width: 96,
-                                      height: 96,
-                                      decoration: const BoxDecoration(
-                                        color: Color(0xFFFFD60A),
-                                        shape: BoxShape.circle,
-                                      ),
-                                      alignment: Alignment.center,
-                                      child: Text(
-                                        t.priceLabel(config?.priceForCups(_cups) ?? 0),
-                                        textAlign: TextAlign.center,
-                                        style: const TextStyle(
-                                          color: Color(0xFF3C1518),
-                                          fontWeight: FontWeight.w900,
-                                          fontSize: 16,
+                        SizedBox(height: ui.gap(8)),
+                        _brandHeader(),
+                      ],
+                    )
+                  else
+                    Row(
+                      children: <Widget>[
+                        _backCircle(() => _enter(KioskStep.sleep)),
+                        SizedBox(width: ui.dp(12)),
+                        Expanded(child: _brandHeader()),
+                        SizedBox(width: ui.dp(8)),
+                        Flexible(child: _statusChip()),
+                      ],
+                    ),
+                  SizedBox(height: ui.gap(8)),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        children: <Widget>[
+                          _ribbon(_lang == AppLang.ar ? screen.productTitleAr : screen.productTitleEn),
+                          SizedBox(height: ui.gap(12)),
+                          SizedBox(
+                            height: imageHeight,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(24),
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: <Widget>[
+                                  const KioskPhoto(slot: 'product', asset: 'assets/brand/product.jpg'),
+                                  Align(
+                                    alignment: AlignmentDirectional.centerEnd,
+                                    child: Padding(
+                                      padding: EdgeInsets.all(ui.dp(12)),
+                                      child: Container(
+                                        width: badge,
+                                        height: badge,
+                                        decoration: const BoxDecoration(
+                                          color: Color(0xFFFFD60A),
+                                          shape: BoxShape.circle,
+                                        ),
+                                        alignment: Alignment.center,
+                                        padding: const EdgeInsets.all(6),
+                                        child: FittedBox(
+                                          child: Text(
+                                            t.priceLabel(config?.priceForCups(_cups) ?? 0),
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: const Color(0xFF3C1518),
+                                              fontWeight: FontWeight.w900,
+                                              fontSize: ui.dp(16),
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
                                   ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          SizedBox(height: ui.gap(14)),
+                          _ribbon(_lang == AppLang.ar ? screen.buyTitleAr : screen.buyTitleEn),
+                          SizedBox(height: ui.gap(12)),
+                          Row(
+                            children: <Widget>[
+                              for (final count in <int>[1, 2, 3]) ...<Widget>[
+                                if (count > 1) SizedBox(width: ui.dp(10)),
+                                Expanded(
+                                  child: _cupChip(
+                                    count,
+                                    selected: _cups == count,
+                                    price: config?.priceForCups(count),
+                                  ),
                                 ),
                               ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        _ribbon(t.buy),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: <Widget>[
-                            for (final count in <int>[1, 2, 3]) ...<Widget>[
-                              if (count > 1) const SizedBox(width: 10),
-                              Expanded(
-                                child: _cupChip(
-                                  count,
-                                  selected: _cups == count,
-                                  price: config?.priceForCups(count),
-                                ),
-                              ),
                             ],
-                          ],
-                        ),
-                        const SizedBox(height: 18),
-                        SizedBox(
-                          width: double.infinity,
-                          height: 72,
-                          child: FilledButton(
-                            onPressed: _openPay,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF1E6FE8),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                            ),
-                            child: Text(
-                              t.chooseCups,
-                              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800),
-                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                );
-              },
+                  SizedBox(height: ui.gap(12)),
+                  _orderButton(label: orderLabel, onPressed: _openPay),
+                ],
+              ),
             ),
           ),
         ],
@@ -639,27 +793,29 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   Widget _cupChip(int count, {required bool selected, int? price}) {
     return Material(
-      color: selected ? const Color(0xFFE85D04) : Colors.white.withValues(alpha: 0.78),
+      color: selected ? screen.primary : Colors.white.withValues(alpha: 0.78),
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
         onTap: () => setState(() => _cups = count),
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 18),
+          padding: EdgeInsets.symmetric(vertical: _ui.dp(_ui.short ? 10 : 18), horizontal: 4),
           child: Column(
             children: <Widget>[
               Text(
                 '$count',
                 style: TextStyle(
-                  fontSize: 32,
+                  fontSize: _ui.dp(_ui.short ? 24 : 32),
                   fontWeight: FontWeight.w900,
                   color: selected ? Colors.white : const Color(0xFF3C1518),
                 ),
               ),
               Text(
                 price == null ? t.cupsLabel(count) : t.priceLabel(price),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 14,
+                  fontSize: _ui.dp(14),
                   fontWeight: FontWeight.w700,
                   color: selected ? Colors.white : const Color(0xFF3C1518),
                 ),
@@ -672,61 +828,77 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   }
 
   Widget _ribbon(String label) {
+    final ui = _ui;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 8),
+      constraints: BoxConstraints(maxWidth: ui.width - ui.dp(32)),
+      padding: EdgeInsets.symmetric(horizontal: ui.dp(20), vertical: ui.dp(8)),
       decoration: BoxDecoration(
-        color: const Color(0xFF1B8F4A),
+        color: screen.ribbon,
         borderRadius: BorderRadius.circular(8),
         boxShadow: const <BoxShadow>[BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, 2))],
       ),
-      child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800)),
+      child: Text(
+        label,
+        textAlign: TextAlign.center,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: Colors.white, fontSize: ui.dp(ui.short ? 16 : 22), fontWeight: FontWeight.w800),
+      ),
     );
   }
 
   Widget _waiting() {
+    final ui = _ui;
+    final bubble = (ui.shortest * 0.22).clamp(96.0, 180.0);
     return Scaffold(
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          Image.asset('assets/brand/waiting.jpg', fit: BoxFit.cover),
+          const KioskPhoto(slot: 'waiting', asset: 'assets/brand/waiting.jpg'),
           Container(color: Colors.black.withValues(alpha: 0.12)),
           SafeArea(
-            child: Column(
-              children: <Widget>[
-                const SizedBox(height: 24),
-                _brandHeader(light: true),
-                const Spacer(),
-                ScaleTransition(
-                  scale: Tween<double>(begin: 0.95, end: 1.05).animate(_pulse),
-                  child: Container(
-                    width: 180,
-                    height: 180,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white.withValues(alpha: 0.7), width: 4),
-                      boxShadow: <BoxShadow>[
-                        BoxShadow(color: Colors.orange.withValues(alpha: 0.45), blurRadius: 30, spreadRadius: 4),
-                      ],
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: ui.dp(20), vertical: ui.dp(16)),
+              child: Column(
+                children: <Widget>[
+                  _brandHeader(light: true),
+                  const Spacer(),
+                  ScaleTransition(
+                    scale: Tween<double>(begin: 0.95, end: 1.05).animate(_pulse),
+                    child: Container(
+                      width: bubble,
+                      height: bubble,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white.withValues(alpha: 0.7), width: 4),
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(color: Colors.orange.withValues(alpha: 0.45), blurRadius: 30, spreadRadius: 4),
+                        ],
+                      ),
+                      child: Icon(Icons.local_drink, color: Colors.white, size: bubble * 0.4),
                     ),
-                    child: const Icon(Icons.local_drink, color: Colors.white, size: 72),
                   ),
-                ),
-                const SizedBox(height: 28),
-                Text(
-                  t.preparing,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 10),
-                Text(t.pleaseWait, style: const TextStyle(color: Colors.white, fontSize: 22)),
-                const SizedBox(height: 8),
-                Text(
-                  t.squeezing,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: 16),
-                ),
-                const Spacer(flex: 2),
-              ],
+                  SizedBox(height: ui.gap(20)),
+                  Text(
+                    _lang == AppLang.ar ? screen.preparingAr : screen.preparingEn,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white, fontSize: ui.dp(ui.short ? 20 : 26), fontWeight: FontWeight.w800),
+                  ),
+                  SizedBox(height: ui.gap(8)),
+                  Text(
+                    _lang == AppLang.ar ? screen.pleaseWaitAr : screen.pleaseWaitEn,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white, fontSize: ui.dp(ui.short ? 16 : 22)),
+                  ),
+                  SizedBox(height: ui.gap(8)),
+                  Text(
+                    _lang == AppLang.ar ? screen.squeezingAr : screen.squeezingEn,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: ui.dp(16)),
+                  ),
+                  const Spacer(flex: 2),
+                ],
+              ),
             ),
           ),
         ],
@@ -736,36 +908,59 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
 
   Widget _done() {
     final connected = _link.connected;
+    final ui = _ui;
     return Scaffold(
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          Image.asset('assets/brand/background.jpg', fit: BoxFit.cover),
+          const KioskPhoto(slot: 'background', asset: 'assets/brand/background.jpg'),
           Container(color: Colors.black.withValues(alpha: 0.2)),
-          Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Icon(
-                  connected ? Icons.check_circle : Icons.info_outline,
-                  color: Colors.white,
-                  size: 88,
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  connected ? t.done : t.machineOffline,
-                  style: const TextStyle(color: Colors.white, fontSize: 36, fontWeight: FontWeight.w900),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  connected ? t.thankYou : t.paySavedNoCup,
-                  style: const TextStyle(color: Colors.white, fontSize: 22),
-                ),
-              ],
+          SafeArea(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: ui.dp(24)),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Icon(
+                    connected ? Icons.check_circle : Icons.info_outline,
+                    color: Colors.white,
+                    size: ui.dp(ui.short ? 64 : 88),
+                  ),
+                  SizedBox(height: ui.gap(16)),
+                  Text(
+                    connected ? (_lang == AppLang.ar ? screen.doneAr : screen.doneEn) : t.machineOffline,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white, fontSize: ui.dp(ui.short ? 28 : 36), fontWeight: FontWeight.w900),
+                  ),
+                  SizedBox(height: ui.gap(8)),
+                  Text(
+                    connected ? (_lang == AppLang.ar ? screen.thankYouAr : screen.thankYouEn) : t.paySavedNoCup,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white, fontSize: ui.dp(ui.short ? 18 : 22)),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
       ),
     );
   }
+}
+
+class _KioskScale {
+  _KioskScale(this.size);
+
+  final Size size;
+
+  double get width => size.width;
+  double get height => size.height;
+  double get shortest => size.shortestSide;
+  bool get short => height < 720;
+  bool get narrow => width < 720;
+
+  double dp(double value) => value * (shortest / 800).clamp(0.78, 1.15);
+
+  double gap(double value) => short ? value * 0.6 : value;
 }

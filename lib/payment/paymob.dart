@@ -17,7 +17,7 @@ class MachineConfig {
     this.cashPort = '/dev/ttyS4',
     this.cashBaud = 9600,
     this.cashNoteEgp = 50,
-    this.cashProtocol = 'mdb232',
+    this.cashProtocol = 'modbus',
     this.cashDenoms = const <int>[5, 10, 20, 50, 100, 200],
     this.supportPhone = '01116392600',
     this.supportEmail = 'support@inovara.net',
@@ -41,11 +41,13 @@ class MachineConfig {
         return CashProtocol.ict;
       case 'mdb232':
       case 'mdb':
+        return CashProtocol.mdb232;
+      case 'modbus':
       case 'auto':
       case '':
-        return CashProtocol.mdb232;
+        return CashProtocol.modbus;
       default:
-        return CashProtocol.mdb232;
+        return CashProtocol.modbus;
     }
   }
 

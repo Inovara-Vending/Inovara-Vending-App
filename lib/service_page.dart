@@ -80,8 +80,8 @@ class _ServicePageState extends State<ServicePage> {
     final isAr = widget.lang == AppLang.ar;
     if (raw.contains('CERTIFICATE_VERIFY_FAILED') || raw.contains('HandshakeException')) {
       return isAr
-          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.3 أو أحدث.'
-          : 'This tablet rejected the server certificate. Install 3.0.3 or newer.';
+          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.4 أو أحدث.'
+          : 'This tablet rejected the server certificate. Install 3.0.4 or newer.';
     }
     if (raw.contains('SocketException') || raw.contains('Failed host lookup') || raw.contains('Network is unreachable')) {
       return isAr ? 'مفيش نت، أو عنوان الـ API غلط' : 'No network, or the API address is wrong';
@@ -572,14 +572,33 @@ class _ServicePageState extends State<ServicePage> {
       final cashPort = reader.port ?? config.cashPort;
       var credited = 0;
       final sub = reader.credits.listen((total) => credited = total);
+      String frameLine() {
+        final frames = reader.captureFrames;
+        final regs = reader.modbusRegisters;
+        final tail = frames.isEmpty
+            ? '—'
+            : frames.sublist(frames.length > 6 ? frames.length - 6 : 0).join('\n');
+        return 'إطارات البوردة:\n$tail\nسجلات=${regs.isEmpty ? '—' : regs.join(',')}';
+      }
+
       if (mounted) {
         setState(() {
           _actionStatus['cashArm'] =
-              'شغال الآن على $cashPort\n${reader.activeProtocol.name} · أوامر ${reader.commandsSent}\nحط الورقة خلال 30 ثانية';
+              'شغال الآن على $cashPort\n${reader.activeProtocol.name} · أوامر ${reader.commandsSent}\nحط الورقة خلال 40 ثانية\n${frameLine()}';
           _banner = 'حط الورقة دلوقتي';
         });
       }
-      await Future<void>.delayed(const Duration(seconds: 30));
+      // Refresh the live view every 2s so a photo captures the bill frame.
+      for (var t = 0; t < 20; t++) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (!mounted) {
+          break;
+        }
+        setState(() {
+          _actionStatus['cashArm'] =
+              'شغال على $cashPort · ${reader.activeProtocol.name} · أوامر ${reader.commandsSent}\nالمبلغ=$credited · آخر حالة=${reader.lastStatus}\n${frameLine()}';
+        });
+      }
       final last = reader.lastStatus;
       await sub.cancel();
       await reader.close();
@@ -588,11 +607,13 @@ class _ServicePageState extends State<ServicePage> {
       }
       setState(() {
         _actionStatus['cashArm'] = armed
-            ? 'اتفتح $cashPort\n${reader.activeProtocol.name} · أوامر ${reader.commandsSent}\nآخر حالة=$last\nالمبلغ=$credited'
+            ? 'اتفتح $cashPort · ${reader.activeProtocol.name} · أوامر ${reader.commandsSent}\nآخر حالة=$last · المبلغ=$credited\n${frameLine()}'
             : 'المنفذ اتفتح لكن التفعيل فشل';
-        _banner = armed
-            ? 'ماكينة الكاش اتفعّلت على $cashPort — جرب تدخل ورقة'
-            : 'تفعيل الكاش فشل';
+        _banner = credited > 0
+            ? 'تمام! البوردة قبلت $credited جنيه'
+            : (armed
+                ? 'ماكينة الكاش اتفعّلت على $cashPort — صوّر الإطارات وابعتها'
+                : 'تفعيل الكاش فشل');
       });
     });
   }

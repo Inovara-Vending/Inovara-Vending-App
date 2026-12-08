@@ -23,7 +23,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('اضغط للشراء'), findsOneWidget);
-    expect(find.textContaining('3.0.3'), findsOneWidget);
+    expect(find.textContaining('3.0.4'), findsOneWidget);
     await tester.tap(find.text('اضغط للشراء'));
     await tester.pump();
 
@@ -167,7 +167,7 @@ void main() {
       cashProtocol: 'ict',
       cashDenoms: <int>[10, 20, 50, 100, 200],
     );
-    expect(auto.cashProtocolEnum, CashProtocol.mdb232);
+    expect(auto.cashProtocolEnum, CashProtocol.modbus);
     expect(ict.cashProtocolEnum.name, 'ict');
     expect(ict.cashDenoms.first, 10);
   });
@@ -208,6 +208,69 @@ void main() {
     expect(flat, contains(0x34));
     expect(flat, containsAll(<int>[0x34, 0xFF, 0xFF, 0xFF, 0xFF]));
     expect(flat, isNot(contains(0x3E)));
+    await reader.close();
+  });
+
+  test('payment speaks MODBUS-RTU to the ttyS4 cash board', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('com.inovara.vending/cash');
+    final writes = <List<int>>[];
+    String? parity;
+    // The board answers a read with 2 registers; reg0 = 10 EGP note.
+    final creditFrame = <int>[0x01, 0x03, 0x04, 0x00, 0x0A, 0x00, 0x00, 0xDA, 0x31];
+    var drainCount = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'open') {
+        parity = (call.arguments as Map)['parity'] as String?;
+        return null;
+      }
+      if (call.method == 'write') {
+        final data = (call.arguments as Map)['data'] as Uint8List;
+        writes.add(data.toList());
+        return null;
+      }
+      if (call.method == 'drain') {
+        drainCount += 1;
+        // Idle frame (regs 0) on the probe, then the credit frame.
+        return Uint8List.fromList(drainCount <= 1
+            ? <int>[0x01, 0x03, 0x04, 0x00, 0x00, 0x00, 0x00, 0xFA, 0x33]
+            : creditFrame);
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    final reader = CashReader(juicePort: '/dev/ttyS3');
+    final opened = await reader.open('/dev/ttyS4', fallbacks: const <String>[]);
+    expect(opened, isTrue);
+    expect(parity, 'none');
+    expect(reader.activeProtocol, CashProtocol.modbus);
+
+    final credits = <int>[];
+    final sub = reader.credits.listen(credits.add);
+    final armed = await reader.arm(amountEgp: 25);
+    expect(armed, isTrue);
+
+    // Every write must be a valid MODBUS-RTU frame (addr 0x01 + good CRC),
+    // and must NOT carry raw MDB bytes.
+    for (final frame in writes) {
+      expect(frame.first, 0x01);
+      expect(frame, isNot(contains(0x3E)));
+    }
+    final readFrame = writes.firstWhere((f) => f.length >= 2 && f[1] == 0x03);
+    expect(readFrame.sublist(0, 6), <int>[0x01, 0x03, 0x00, 0x00, 0x00, 0x08]);
+    expect(readFrame.sublist(6), <int>[0x44, 0x0C]);
+
+    // Feed the credit frame through a poll tick.
+    await Future<void>.delayed(const Duration(milliseconds: 260));
+    expect(reader.insertedEgp, 10);
+    expect(credits, contains(10));
+
+    await sub.cancel();
     await reader.close();
   });
 }

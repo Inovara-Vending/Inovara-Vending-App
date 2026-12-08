@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
-enum CashProtocol { auto, mdb232, ict }
+enum CashProtocol { auto, modbus, mdb232, ict }
 
 /// Arms and drives a bill acceptor so it actually pulls notes.
 ///
@@ -17,7 +17,7 @@ class CashReader {
   CashReader({
     MethodChannel? methods,
     this.noteEgp = 50,
-    this.protocol = CashProtocol.mdb232,
+    this.protocol = CashProtocol.modbus,
     this.denominations = const <int>[5, 10, 20, 50, 100, 200],
     this.juicePort = '/dev/ttyS3',
   }) : _methods = methods ?? const MethodChannel('com.inovara.vending/cash');
@@ -43,8 +43,20 @@ class CashReader {
   int insertedEgp = 0;
   int targetEgp = 0;
   int commandsSent = 0;
-  CashProtocol activeProtocol = CashProtocol.mdb232;
+  CashProtocol activeProtocol = CashProtocol.modbus;
   bool _mdbAnswer = false;
+
+  // MODBUS-RTU state (this fleet's Waferstar MDB232 adapter is a MODBUS slave
+  // at address 0x01 — confirmed by the frame 01 03 04 00 00 00 00 FA33).
+  List<int> _mbRegs = const <int>[];
+  List<int> _mbPrevRegs = const <int>[];
+  final List<String> _captureFrames = <String>[];
+
+  /// Last decoded MODBUS holding registers (for diagnostics).
+  List<int> get modbusRegisters => List<int>.unmodifiable(_mbRegs);
+
+  /// Recent raw frames seen on the cash port (hex, newest last).
+  List<String> get captureFrames => List<String>.unmodifiable(_captureFrames);
 
   Stream<int> get credits => _credits.stream;
   Stream<String> get status => _status.stream;
@@ -80,7 +92,11 @@ class CashReader {
     if (silentPath != null) {
       final ict = protocol == CashProtocol.ict;
       if (await _tryOpen(silentPath, baud: baud, parity: ict ? 'even' : 'none')) {
-        activeProtocol = ict ? CashProtocol.ict : CashProtocol.mdb232;
+        activeProtocol = protocol == CashProtocol.ict
+            ? CashProtocol.ict
+            : (protocol == CashProtocol.mdb232
+                ? CashProtocol.mdb232
+                : CashProtocol.modbus);
         _emitStatus('cash_protocol:${activeProtocol.name}');
         return true;
       }
@@ -95,8 +111,14 @@ class CashReader {
         (parity: 'even', proto: CashProtocol.ict),
       ];
     }
+    if (protocol == CashProtocol.mdb232) {
+      return <({String parity, CashProtocol proto})>[
+        (parity: 'none', proto: CashProtocol.mdb232),
+      ];
+    }
+    // Default: MODBUS-RTU (8N1, slave 0x01).
     return <({String parity, CashProtocol proto})>[
-      (parity: 'none', proto: CashProtocol.mdb232),
+      (parity: 'none', proto: CashProtocol.modbus),
     ];
   }
 
@@ -109,6 +131,16 @@ class CashReader {
       await _write(const <int>[0x02]);
       await Future<void>.delayed(const Duration(milliseconds: 40));
       await _write(const <int>[0x3E]);
+    } else if (proto == CashProtocol.modbus) {
+      await _modbusRead();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      await _drainAndParse();
+      // Some adapters auto-push frames without a request; listen a bit more.
+      if (!_mdbAnswer) {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        await _drainAndParse();
+      }
+      return _mdbAnswer;
     } else {
       await _mdbEnable();
       await Future<void>.delayed(const Duration(milliseconds: 80));
@@ -166,6 +198,8 @@ class CashReader {
     final sentBefore = commandsSent;
     if (activeProtocol == CashProtocol.ict) {
       await _ictEnable();
+    } else if (activeProtocol == CashProtocol.modbus) {
+      await _modbusEnable();
     } else {
       await _mdbInitAndEnable();
     }
@@ -215,6 +249,57 @@ class CashReader {
     await _mdbPoll();
   }
 
+  // --- MODBUS-RTU (Waferstar MDB232 adapter, slave 0x01) ---------------------
+
+  static int _crc16(List<int> data) {
+    var crc = 0xFFFF;
+    for (final byte in data) {
+      crc ^= byte & 0xFF;
+      for (var i = 0; i < 8; i++) {
+        if ((crc & 1) != 0) {
+          crc = (crc >> 1) ^ 0xA001;
+        } else {
+          crc >>= 1;
+        }
+      }
+    }
+    return crc & 0xFFFF;
+  }
+
+  /// addr 0x01 + function + body + CRC16 (little-endian).
+  static List<int> _mbFrame(int func, List<int> body) {
+    final frame = <int>[0x01, func, ...body];
+    final crc = _crc16(frame);
+    frame.add(crc & 0xFF);
+    frame.add((crc >> 8) & 0xFF);
+    return frame;
+  }
+
+  /// Read 8 holding registers from address 0 (func 0x03).
+  Future<void> _modbusRead() async {
+    await _write(_mbFrame(0x03, const <int>[0x00, 0x00, 0x00, 0x08]));
+  }
+
+  /// Best-effort enable of bill acceptance. The exact register is confirmed by
+  /// the live capture; we try the common slots so the roller un-inhibits.
+  Future<void> _modbusEnable() async {
+    // Write single register (func 0x06): reg0 / reg1 = 1 (enable).
+    await _write(_mbFrame(0x06, const <int>[0x00, 0x00, 0x00, 0x01]));
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    await _write(_mbFrame(0x06, const <int>[0x00, 0x01, 0x00, 0x01]));
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    // Write single coil (func 0x05): coil0 ON.
+    await _write(_mbFrame(0x05, const <int>[0x00, 0x00, 0xFF, 0x00]));
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    // Prime a read so we immediately see the register state.
+    await _modbusRead();
+  }
+
+  Future<void> _modbusDisable() async {
+    await _write(_mbFrame(0x06, const <int>[0x00, 0x00, 0x00, 0x00]));
+    await _write(_mbFrame(0x05, const <int>[0x00, 0x00, 0x00, 0x00]));
+  }
+
   Future<void> _ictEnable() async {
     // 0x02 clears power-up. 0x3E is the command that lets the motor pull notes.
     await _write(const <int>[0x02]);
@@ -238,6 +323,8 @@ class CashReader {
     }
     if (activeProtocol == CashProtocol.ict) {
       await _write(const <int>[0x3E]);
+    } else if (activeProtocol == CashProtocol.modbus) {
+      await _modbusEnable();
     } else {
       await _mdbEnable();
       await _mdbPoll();
@@ -248,7 +335,10 @@ class CashReader {
     if (!opened || !armed) {
       return;
     }
-    if (activeProtocol != CashProtocol.ict) {
+    if (activeProtocol == CashProtocol.modbus) {
+      // Poll the holding registers; the slave answers with the credit frame.
+      await _modbusRead();
+    } else if (activeProtocol != CashProtocol.ict) {
       // Continuous poll keeps the adapter alive. ICT must not see these bytes.
       await _mdbPoll();
     }
@@ -284,6 +374,10 @@ class CashReader {
   }
 
   void _parseBuffer() {
+    if (activeProtocol == CashProtocol.modbus) {
+      _parseModbus();
+      return;
+    }
     var i = 0;
     while (i < _rx.length) {
       final b = _rx[i] & 0xFF;
@@ -438,6 +532,115 @@ class CashReader {
     }
   }
 
+  void _parseModbus() {
+    var i = 0;
+    while (i < _rx.length) {
+      if ((_rx[i] & 0xFF) != 0x01) {
+        i += 1;
+        continue;
+      }
+      if (i + 1 >= _rx.length) {
+        break; // need the function byte
+      }
+      final func = _rx[i + 1] & 0xFF;
+      int frameLen;
+      if (func == 0x03 || func == 0x04) {
+        if (i + 2 >= _rx.length) {
+          break; // need byte count
+        }
+        final bc = _rx[i + 2] & 0xFF;
+        frameLen = 3 + bc + 2;
+      } else if (func == 0x05 || func == 0x06 || func == 0x10) {
+        frameLen = 8;
+      } else if ((func & 0x80) != 0) {
+        frameLen = 5; // exception response
+      } else {
+        i += 1;
+        continue;
+      }
+      if (i + frameLen > _rx.length) {
+        break; // wait for the rest of the frame
+      }
+      final frame = _rx.sublist(i, i + frameLen);
+      final crc = _crc16(frame.sublist(0, frameLen - 2));
+      final okCrc = (frame[frameLen - 2] & 0xFF) == (crc & 0xFF) &&
+          (frame[frameLen - 1] & 0xFF) == ((crc >> 8) & 0xFF);
+      if (!okCrc) {
+        i += 1;
+        continue;
+      }
+      _mdbAnswer = true;
+      _recordFrame(frame);
+      if (func == 0x03 || func == 0x04) {
+        final bc = frame[2] & 0xFF;
+        final regs = <int>[];
+        for (var r = 3; r + 1 < 3 + bc; r += 2) {
+          regs.add(((frame[r] & 0xFF) << 8) | (frame[r + 1] & 0xFF));
+        }
+        _onModbusRegs(regs);
+      }
+      i += frameLen;
+    }
+    if (i > 0) {
+      _rx.removeRange(0, i);
+    }
+    if (_rx.length > 512) {
+      _rx.removeRange(0, _rx.length - 256);
+    }
+  }
+
+  void _recordFrame(List<int> frame) {
+    final hex = frame
+        .map((b) => (b & 0xFF).toRadixString(16).padLeft(2, '0'))
+        .join(' ');
+    _captureFrames.add(hex);
+    if (_captureFrames.length > 24) {
+      _captureFrames.removeRange(0, _captureFrames.length - 24);
+    }
+  }
+
+  void _onModbusRegs(List<int> regs) {
+    _mbPrevRegs = _mbRegs.isEmpty ? regs : _mbRegs;
+    _mbRegs = regs;
+    _emitStatus('cash_regs:${regs.join(',')}');
+    // Credit detection: a register rising from 0 to a positive value marks a
+    // freshly accepted note. Many MDB-to-MODBUS adapters clear the value
+    // register back to 0 once the host has read it, so an edge is one note.
+    final n = regs.length < _mbPrevRegs.length ? regs.length : _mbPrevRegs.length;
+    for (var r = 0; r < n; r++) {
+      final now = regs[r];
+      final was = _mbPrevRegs[r];
+      if (was == 0 && now > 0) {
+        final egp = _mapModbusValue(now);
+        if (egp > 0) {
+          final stillNeed = targetEgp <= 0 || insertedEgp < targetEgp;
+          if (stillNeed) {
+            _addCredit(egp);
+            _emitStatus('cash_accepted:$egp');
+          } else {
+            _emitStatus('cash_rejected:$egp');
+          }
+        }
+      }
+    }
+  }
+
+  /// Map a raw register value to an EGP denomination.
+  int _mapModbusValue(int value) {
+    if (denominations.contains(value)) {
+      return value; // register already holds EGP (5/10/20/50/100/200)
+    }
+    // "Mdb factor 0.01" → value is in minor units (e.g. 1000 => 10.00 EGP).
+    if (value % 100 == 0) {
+      final egp = value ~/ 100;
+      if (denominations.contains(egp)) {
+        return egp;
+      }
+    }
+    // Fall back to the configured default note.
+    return noteEgp > 0 ? noteEgp : 50;
+  }
+
   bool _looksLikeMdb(List<int> bytes) {
     for (final byte in bytes) {
       final value = byte & 0xFF;
@@ -511,6 +714,8 @@ class CashReader {
     }
     if (activeProtocol == CashProtocol.ict) {
       await _ictDisable();
+    } else if (activeProtocol == CashProtocol.modbus) {
+      await _modbusDisable();
     } else {
       await _mdbDisable();
     }

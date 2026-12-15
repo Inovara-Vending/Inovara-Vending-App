@@ -204,6 +204,32 @@ class CloudApi {
     return payment;
   }
 
+  /// Saves operator settings. Paymob secrets are not accepted on this route.
+  Future<Map<String, dynamic>> updateConfig(Map<String, Object?> fields) async {
+    if (!session.isJoined || session.apiBaseUrl == null) {
+      throw Exception('Not joined');
+    }
+    final response = await http
+        .put(
+          _uri(session.apiBaseUrl!, '/config'),
+          headers: _headers(),
+          body: jsonEncode(fields),
+        )
+        .timeout(const Duration(seconds: 15));
+    final body = _decode(response);
+    if (response.statusCode == 401) {
+      await session.clear();
+    }
+    if (response.statusCode >= 400 || body['status'] != true) {
+      throw Exception(body['message']?.toString() ?? 'Save failed (${response.statusCode})');
+    }
+    final data = body['data'];
+    if (data is Map && data['config'] is Map) {
+      return Map<String, dynamic>.from(data['config'] as Map);
+    }
+    return <String, dynamic>{};
+  }
+
   Future<CloudPayment> paymentStatus(String uuid) async {
     if (!session.isJoined || session.apiBaseUrl == null) {
       throw Exception('Not joined');

@@ -1,16 +1,12 @@
-# inovara_vending
+# Inovara Vending
 
-A new Flutter project.
+Android kiosk for the Inovara juice machines.
 
-## Getting Started
+Customer copy and colors come from the machine screen record in the API. Fixed UI strings live in `assets/l10n/ar.json` and `assets/l10n/en.json`. Local machine defaults are in `assets/machine_config.example.json`.
 
-This project is a starting point for a Flutter application.
+See [SAAS.md](SAAS.md) for how the API, dashboard, and tablet fit together.
 
-A few resources to get you started if this is your first Flutter project:
-
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+```bash
+flutter test
+flutter build apk --release
+```

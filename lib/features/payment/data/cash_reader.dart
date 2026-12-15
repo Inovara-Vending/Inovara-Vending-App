@@ -701,10 +701,6 @@ class CashReader {
     }
   }
 
-  void reset() {
-    insertedEgp = 0;
-  }
-
   Future<void> disarm() async {
     armed = false;
     _keepAlive?.cancel();

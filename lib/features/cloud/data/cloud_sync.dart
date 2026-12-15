@@ -1,8 +1,8 @@
 import 'dart:async';
 
-import '../app_version.dart';
-import '../machine/serial_link.dart';
-import '../payment/paymob.dart';
+import '../../../core/config/app_version.dart';
+import '../../machine/data/serial_link.dart';
+import '../../payment/data/paymob.dart';
 import 'cloud_api.dart';
 import 'cloud_session.dart';
 import 'kiosk_screen.dart';
@@ -153,8 +153,12 @@ class CloudSync {
         }
         return local.cashDenoms;
       }(),
-      supportPhone: (remote['supportPhone'] as String?) ?? local.supportPhone,
-      supportEmail: (remote['supportEmail'] as String?) ?? local.supportEmail,
+      supportPhone: remote.containsKey('supportPhone')
+          ? (remote['supportPhone']?.toString().trim() ?? '')
+          : local.supportPhone,
+      supportEmail: remote.containsKey('supportEmail')
+          ? (remote['supportEmail']?.toString().trim() ?? '')
+          : local.supportEmail,
       apiBaseUrl: (remote['apiBaseUrl'] as String?) ?? local.apiBaseUrl,
     );
   }

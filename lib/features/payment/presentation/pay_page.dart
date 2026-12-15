@@ -3,13 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
-import 'cloud/cloud_sync.dart';
-import 'cloud/kiosk_screen.dart';
-import 'l10n/kiosk_text.dart';
-import 'machine/orange_protocol.dart';
-import 'machine/serial_link.dart';
-import 'payment/cash_reader.dart';
-import 'payment/paymob.dart';
+import '../../../core/localization/kiosk_text.dart';
+import '../../cloud/data/cloud_sync.dart';
+import '../../cloud/data/kiosk_screen.dart';
+import '../../machine/data/serial_link.dart';
+import '../../machine/domain/orange_protocol.dart';
+import '../data/cash_reader.dart';
+import '../data/paymob.dart';
 
 /// Unified payment: cash acceptor + QR both run automatically.
 /// No manual "paid" button — payment completes when cash reaches the price
@@ -57,17 +57,19 @@ class _PayPageState extends State<PayPage> {
   KioskText get t => KioskText(widget.lang);
   KioskScreen get screen => KioskScreenStore.instance.screen;
 
-  String _tx(String key, String arabic, String english) => screen.tx(widget.lang, key, arabic, english);
-  String get _lead => _tx('pay_lead', 'أدخل الورق في ماكينة الكاش أو امسح رمز QR', 'Insert cash or scan the QR code');
-  String get _paidLabel => _tx('pay_paid', 'تم الدفع', 'Paid');
-  String get _unpaidLabel => _tx('pay_unpaid', 'غير مدفوع', 'Unpaid');
-  String get _waitLabel => _tx('pay_wait', 'لا تغادر الصفحة أثناء الدفع', 'Do not leave this page during payment');
-  String get _cashLabel => _tx('pay_cash', 'كاش', 'Cash');
-  String get _qrLabel => _tx('pay_qr', 'QR', 'QR');
-  String get _scanLabel => _tx('pay_scan', 'امسح الكود وادفع بفيزا من الموبايل', 'Scan and pay with Visa');
-  String get _insertedLabel => _tx('pay_inserted', 'المبلغ المدخل', 'Inserted');
-  String get _remainingLabel => _tx('pay_remaining', 'المتبقي', 'Remaining');
-  String get _offlineLabel => _tx('pay_offline', 'ماكينة الكاش غير متصلة بالمنفذ', 'Cash acceptor not connected');
+  String _copy(String key, String fallback) => screen.tx(widget.lang, key, fallback, fallback);
+
+  String get _lead => _copy('pay_lead', t.insertOrScan);
+  String get _paidLabel => _copy('pay_paid', t.paid);
+  String get _unpaidLabel => _copy('pay_unpaid', t.unpaid);
+  String get _waitLabel => _copy('pay_wait', t.dontLeave);
+  String get _cashLabel => _copy('pay_cash', t.cash);
+  String get _qrLabel => _copy('pay_qr', t.qr);
+  String get _scanLabel => _copy('pay_scan', t.waitingQr);
+  String get _insertedLabel => _copy('pay_inserted', t.inserted);
+  String get _remainingLabel => _copy('pay_remaining', t.remaining);
+  String get _offlineLabel => _copy('pay_offline', t.cashOffline);
+  String get _readyLabel => _copy('pay_ready', t.cashReady);
 
   @override
   void initState() {
@@ -140,8 +142,8 @@ class _PayPageState extends State<PayPage> {
     if (!opened) {
       setState(() {
         _cashArmed = false;
-        _cashState = _tx('pay_offline', 'ماكينة الكاش غير متصلة بالمنفذ', 'Cash acceptor not connected');
-        _message = '${_tx('pay_lead', 'أدخل الورق في ماكينة الكاش أو امسح رمز QR', 'Insert cash or scan the QR code')}\n$_cashState';
+        _cashState = _offlineLabel;
+        _message = '$_lead\n$_cashState';
       });
       return;
     }
@@ -153,7 +155,7 @@ class _PayPageState extends State<PayPage> {
       setState(() {
         _inserted = total;
         _message = t.waitingCash;
-        _cashState = _tx('pay_ready', 'ماكينة الكاش شغالة — أدخل الورق الآن', 'Cash acceptor ready — insert notes now');
+        _cashState = _readyLabel;
       });
       if (total >= amount) {
         _completePaid();
@@ -166,7 +168,7 @@ class _PayPageState extends State<PayPage> {
       if (line.startsWith('cash_armed') || line.startsWith('cash_enabled')) {
         setState(() {
           _cashArmed = true;
-          _cashState = _tx('pay_ready', 'ماكينة الكاش شغالة — أدخل الورق الآن', 'Cash acceptor ready — insert notes now');
+          _cashState = _readyLabel;
           _message = _cashState;
         });
       } else if (line.startsWith('cash_accepted')) {
@@ -181,12 +183,8 @@ class _PayPageState extends State<PayPage> {
     }
     setState(() {
       _cashArmed = armed;
-      _cashState = armed
-          ? _tx('pay_ready', 'ماكينة الكاش شغالة — أدخل الورق الآن', 'Cash acceptor ready — insert notes now')
-          : _tx('pay_offline', 'ماكينة الكاش غير متصلة بالمنفذ', 'Cash acceptor not connected');
-      _message = armed
-          ? _cashState
-          : '${_tx('pay_lead', 'أدخل الورق في ماكينة الكاش أو امسح رمز QR', 'Insert cash or scan the QR code')}\n$_cashState';
+      _cashState = armed ? _readyLabel : _offlineLabel;
+      _message = armed ? _cashState : '$_lead\n$_cashState';
     });
     if (!armed) {
       unawaited(
@@ -194,7 +192,7 @@ class _PayPageState extends State<PayPage> {
               type: 'cash',
               level: 'warning',
               title: 'Cash acceptor not connected',
-              message: _tx('pay_offline', 'ماكينة الكاش غير متصلة بالمنفذ', 'Cash acceptor not connected'),
+              message: _offlineLabel,
               code: 'CASH_OFFLINE',
             ) ??
             Future<void>.value(),

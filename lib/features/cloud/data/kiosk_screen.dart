@@ -4,7 +4,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
-import '../l10n/kiosk_text.dart';
+import '../../../core/localization/kiosk_text.dart';
+import '../../payment/data/free_mode.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -279,6 +280,9 @@ class KioskScreenStore extends ChangeNotifier {
       screenJson = Map<String, dynamic>.from(raw);
     }
     final next = KioskScreen.fromRemote(screenJson);
+    if (screenJson != null && screenJson.containsKey('free_mode')) {
+      await FreeModeStore.save(_freeModeFlag(screenJson['free_mode']));
+    }
     final filesChanged = await _syncFiles(next, apiBaseUrl);
     final signature = jsonEncode(screenJson ?? <String, dynamic>{});
     if (!filesChanged && signature == _signature) {
@@ -356,6 +360,17 @@ class KioskScreenStore extends ChangeNotifier {
     return changed;
   }
 
+}
+
+bool _freeModeFlag(Object? value) {
+  if (value is bool) {
+    return value;
+  }
+  if (value is num) {
+    return value != 0;
+  }
+  final text = value?.toString().toLowerCase();
+  return text == 'true' || text == '1';
 }
 
 /// Picks the URL the kiosk should download.

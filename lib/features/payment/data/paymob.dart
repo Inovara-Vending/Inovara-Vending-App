@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'machine_settings.dart';
+
 import 'cash_reader.dart';
 
 class MachineConfig {
@@ -89,6 +91,12 @@ class MachineConfig {
   static Future<MachineConfig> load() async {
     final raw = await rootBundle.loadString('assets/machine_config.json');
     final json = jsonDecode(raw) as Map<String, dynamic>;
+    final saved = await MachineSettingsStore.load();
+    for (final entry in saved.entries) {
+      if (entry.value != null) {
+        json[entry.key] = entry.value;
+      }
+    }
     final prices = json['cupPrices'];
     return MachineConfig(
       priceEgp: (json['priceEgp'] as num?)?.toInt() ?? 0,
@@ -115,11 +123,11 @@ class MachineConfig {
         }
         return const <int>[5, 10, 20, 50, 100, 200];
       }(),
-      supportPhone: (json['supportPhone'] as String?)?.trim().isNotEmpty == true
-          ? (json['supportPhone'] as String).trim()
+      supportPhone: json.containsKey('supportPhone')
+          ? (json['supportPhone']?.toString().trim() ?? '')
           : '01116392600',
-      supportEmail: (json['supportEmail'] as String?)?.trim().isNotEmpty == true
-          ? (json['supportEmail'] as String).trim()
+      supportEmail: json.containsKey('supportEmail')
+          ? (json['supportEmail']?.toString().trim() ?? '')
           : 'support@inovara.net',
       apiBaseUrl: (json['apiBaseUrl'] as String?)?.trim().isNotEmpty == true
           ? (json['apiBaseUrl'] as String).trim()

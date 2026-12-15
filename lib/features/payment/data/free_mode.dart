@@ -1,7 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Local test switch. When on, the shop skips cash and QR and vends immediately.
-/// Stored on the tablet so it survives restarts and is not overwritten by cloud config.
+/// Test switch. When on, the shop skips cash and QR and vends immediately.
+/// A joined machine also stores this on the server, and the next heartbeat applies it.
 class FreeModeStore {
   static const String key = 'kiosk_free_mode';
 

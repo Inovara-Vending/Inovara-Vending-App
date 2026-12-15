@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
-import 'orange_protocol.dart';
+import '../domain/orange_protocol.dart';
 
 class CommandResult {
   CommandResult({

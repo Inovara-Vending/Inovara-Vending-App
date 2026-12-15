@@ -1,22 +1,28 @@
-import 'dart:typed_data';
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
-import 'package:inovara_vending/l10n/kiosk_text.dart';
+import 'package:inovara_vending/core/localization/kiosk_text.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:inovara_vending/cloud/kiosk_screen.dart';
+import 'package:inovara_vending/features/cloud/data/kiosk_screen.dart';
 import 'package:inovara_vending/main.dart';
-import 'package:inovara_vending/machine/orange_protocol.dart';
-import 'package:inovara_vending/machine/serial_link.dart';
-import 'package:inovara_vending/service_page.dart';
-import 'package:inovara_vending/payment/cash_reader.dart';
-import 'package:inovara_vending/payment/free_mode.dart';
-import 'package:inovara_vending/payment/paymob.dart';
+import 'package:inovara_vending/features/machine/domain/orange_protocol.dart';
+import 'package:inovara_vending/features/machine/data/serial_link.dart';
+import 'package:inovara_vending/features/service/presentation/service_page.dart';
+import 'package:inovara_vending/features/payment/data/cash_reader.dart';
+import 'package:inovara_vending/features/payment/data/free_mode.dart';
+import 'package:inovara_vending/features/payment/data/paymob.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    await KioskStrings.load();
+  });
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
+
   testWidgets('Shop opens without vending before payment', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1080, 1920);
     tester.view.devicePixelRatio = 1.0;
@@ -30,7 +36,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('اضغط للشراء'), findsOneWidget);
-    expect(find.textContaining('3.0.7'), findsOneWidget);
+    expect(find.textContaining('3.0.8'), findsOneWidget);
     await tester.tap(find.text('اضغط للشراء'));
     await tester.pump();
 
@@ -180,11 +186,21 @@ void main() {
   });
 
   testWidgets('service settings show the free test switch', (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues(<String, Object>{});
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(MaterialApp(home: ServicePage(link: SerialLink())));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
+    expect(find.text('إعدادات الزبون والماكينة'), findsOneWidget);
+    expect(find.text('سعر كوب واحد'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byType(Switch),
+      400,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('وضع مجاني للتجربة'), findsOneWidget);
     expect(find.text('الدفع شغّال'), findsOneWidget);
     expect(find.text('اطلب كوب واحد للتجربة'), findsOneWidget);
@@ -243,6 +259,15 @@ void main() {
     expect(screen.cupsText(AppLang.ar, 3), '3 كوب');
     expect(screen.priceBadge, const Color(0xFF112233));
     expect(screen.accent, const Color(0xFFABCDEF));
+  });
+
+  test('kiosk strings load from the language files', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    await KioskStrings.load();
+    expect(KioskText(AppLang.ar).starting, 'جاري التشغيل');
+    expect(KioskText(AppLang.en).starting, 'Starting');
+    expect(KioskText(AppLang.ar).paid, 'تم الدفع');
+    expect(KioskText(AppLang.en).cash, 'Cash');
   });
 
   test('free mode stays off until the service switch saves it', () async {

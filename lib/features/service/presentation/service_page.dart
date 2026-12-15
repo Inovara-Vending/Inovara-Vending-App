@@ -3,13 +3,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'cloud/cloud_sync.dart';
-import 'l10n/kiosk_text.dart';
-import 'machine/orange_protocol.dart';
-import 'machine/serial_link.dart';
-import 'payment/cash_reader.dart';
-import 'payment/free_mode.dart';
-import 'payment/paymob.dart';
+import '../../../core/localization/kiosk_text.dart';
+import '../../cloud/data/cloud_sync.dart';
+import '../../machine/data/serial_link.dart';
+import '../../machine/domain/orange_protocol.dart';
+import '../../payment/data/cash_reader.dart';
+import '../../payment/data/free_mode.dart';
+import '../../payment/data/machine_settings.dart';
+import '../../payment/data/paymob.dart';
 
 class ServicePage extends StatefulWidget {
   const ServicePage({super.key, required this.link, this.lang = AppLang.ar, this.cloud});
@@ -31,6 +32,18 @@ class _ServicePageState extends State<ServicePage> {
   );
   final TextEditingController _machineUser = TextEditingController(text: 'machine_demo');
   final TextEditingController _machinePass = TextEditingController(text: 'machine123');
+  final TextEditingController _price1 = TextEditingController();
+  final TextEditingController _price2 = TextEditingController();
+  final TextEditingController _price3 = TextEditingController();
+  final TextEditingController _supportPhone = TextEditingController();
+  final TextEditingController _supportEmail = TextEditingController();
+  final TextEditingController _cashBaudField = TextEditingController(text: '9600');
+  final TextEditingController _cashNoteField = TextEditingController(text: '50');
+  final TextEditingController _cashDenomsField = TextEditingController(text: '5, 10, 20, 50, 100, 200');
+  String _cashPort = '/dev/ttyS4';
+  String _cashProtocol = 'modbus';
+  bool _settingsReady = false;
+  String? _settingsNote;
   bool _busy = false;
   bool _freeMode = false;
   String _banner = 'اضغط فحص المنافذ، بعدين جرب الأوامر. الحالة تحت كل زر.';
@@ -43,6 +56,7 @@ class _ServicePageState extends State<ServicePage> {
   void initState() {
     super.initState();
     unawaited(_loadFreeMode());
+    unawaited(_loadSettings());
     _logs = link.log.listen((line) {
       if (mounted) {
         setState(() => _pushHistory(line));
@@ -75,6 +89,14 @@ class _ServicePageState extends State<ServicePage> {
     _apiBase.dispose();
     _machineUser.dispose();
     _machinePass.dispose();
+    _price1.dispose();
+    _price2.dispose();
+    _price3.dispose();
+    _supportPhone.dispose();
+    _supportEmail.dispose();
+    _cashBaudField.dispose();
+    _cashNoteField.dispose();
+    _cashDenomsField.dispose();
     super.dispose();
   }
 
@@ -85,16 +107,124 @@ class _ServicePageState extends State<ServicePage> {
     }
   }
 
+  String _s(String key) => KioskStrings.of(widget.lang, key);
+
+  Future<void> _loadSettings() async {
+    try {
+      var config = await MachineConfig.load();
+      final cloud = widget.cloud;
+      if (cloud != null) {
+        await cloud.session.load();
+        config = cloud.mergeConfig(config);
+      }
+      if (!mounted) {
+        return;
+      }
+      final prices = config.cupPrices;
+      final protocol = config.cashProtocol.trim().toLowerCase();
+      setState(() {
+        _price1.text = '${prices.isNotEmpty ? prices[0] : config.priceEgp}';
+        _price2.text = '${prices.length > 1 ? prices[1] : config.priceEgp * 2}';
+        _price3.text = '${prices.length > 2 ? prices[2] : config.priceEgp * 3}';
+        _supportPhone.text = config.supportPhone;
+        _supportEmail.text = config.supportEmail;
+        _cashBaudField.text = '${config.cashBaud}';
+        _cashNoteField.text = '${config.cashNoteEgp}';
+        _cashDenomsField.text = config.cashDenoms.join(', ');
+        _cashPort = config.cashPort;
+        _cashProtocol = switch (protocol) {
+          'ict' => 'ict',
+          'mdb' || 'mdb232' => 'mdb232',
+          'auto' => 'auto',
+          _ => 'modbus',
+        };
+        _settingsReady = true;
+      });
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() => _settingsNote = _shortError(error));
+      }
+    }
+  }
+
+  Future<void> _persistSettings() async {
+    final p1 = int.tryParse(_price1.text.trim());
+    final p2 = int.tryParse(_price2.text.trim());
+    final p3 = int.tryParse(_price3.text.trim());
+    if (p1 == null || p2 == null || p3 == null || p1 < 1 || p2 < 1 || p3 < 1) {
+      setState(() => _settingsNote = _s('settingsPriceInvalid'));
+      return;
+    }
+    final baud = int.tryParse(_cashBaudField.text.trim()) ?? 9600;
+    final note = int.tryParse(_cashNoteField.text.trim()) ?? 50;
+    final denoms = _cashDenomsField.text
+        .split(',')
+        .map((part) => int.tryParse(part.trim()))
+        .whereType<int>()
+        .where((value) => value > 0)
+        .toList();
+    final local = <String, dynamic>{
+      'priceEgp': p1,
+      'cupPrices': <int>[p1, p2, p3],
+      'supportPhone': _supportPhone.text.trim(),
+      'supportEmail': _supportEmail.text.trim(),
+      'cashPort': _cashPort,
+      'cashBaud': baud,
+      'cashProtocol': _cashProtocol,
+      'cashNoteEgp': note,
+      'cashDenoms': denoms.isEmpty ? <int>[5, 10, 20, 50, 100, 200] : denoms,
+    };
+    await MachineSettingsStore.save(local);
+    final cloud = widget.cloud;
+    if (cloud != null && cloud.session.isJoined) {
+      try {
+        final saved = await cloud.api.updateConfig(<String, Object?>{
+          'price_egp': p1,
+          'cup_prices': <int>[p1, p2, p3],
+          'support_phone': _supportPhone.text.trim(),
+          'support_email': _supportEmail.text.trim(),
+          'cash_port': _cashPort,
+          'cash_baud': baud,
+          'cash_protocol': _cashProtocol,
+          'cash_note_egp': note,
+          'cash_denoms': local['cashDenoms'],
+          'free_mode': _freeMode,
+        });
+        await cloud.session.saveRemoteConfig(saved);
+        if (mounted) {
+          setState(() => _settingsNote = _s('settingsSavedCloud'));
+        }
+      } on Object catch (error) {
+        if (mounted) {
+          setState(() => _settingsNote = '${_s('settingsSavedCloudFailed')} ${_shortError(error)}');
+        }
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() => _settingsNote = _s('settingsSavedLocal'));
+    }
+  }
+
   Future<void> _setFreeMode(bool enabled) async {
     await FreeModeStore.save(enabled);
+    var banner = enabled ? _s('freeOnLocal') : _s('freeOffLocal');
+    final cloud = widget.cloud;
+    if (cloud != null && cloud.session.isJoined) {
+      try {
+        final saved = await cloud.api.updateConfig(<String, Object?>{'free_mode': enabled});
+        await cloud.session.saveRemoteConfig(saved);
+        banner = enabled ? _s('freeOnCloud') : _s('freeOffCloud');
+      } on Object catch (error) {
+        banner = '${enabled ? _s('freeOnLocal') : _s('freeOffLocal')} ${_shortError(error)}';
+      }
+    }
     if (!mounted) {
       return;
     }
     setState(() {
       _freeMode = enabled;
-      _banner = enabled
-          ? 'الوضع المجاني شغّال — الطلب من الشاشة هيطلب الكوب من غير دفع'
-          : 'الوضع المجاني اتقفل — الدفع رجع تاني';
+      _banner = banner;
     });
   }
 
@@ -103,8 +233,8 @@ class _ServicePageState extends State<ServicePage> {
     final isAr = widget.lang == AppLang.ar;
     if (raw.contains('CERTIFICATE_VERIFY_FAILED') || raw.contains('HandshakeException')) {
       return isAr
-          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.7 أو أحدث.'
-          : 'This tablet rejected the server certificate. Install 3.0.7 or newer.';
+          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.8 أو أحدث.'
+          : 'This tablet rejected the server certificate. Install 3.0.8 or newer.';
     }
     if (raw.contains('SocketException') || raw.contains('Failed host lookup') || raw.contains('Network is unreachable')) {
       return isAr ? 'مفيش نت، أو عنوان الـ API غلط' : 'No network, or the API address is wrong';
@@ -733,6 +863,68 @@ class _ServicePageState extends State<ServicePage> {
             ),
           ),
           const SizedBox(height: 16),
+          _section(_s('settingsTitle')),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFF98A2B3), width: 1.5),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(_s('settingsLead'), style: const TextStyle(color: Color(0xFF344054), fontSize: 15, height: 1.4)),
+                const SizedBox(height: 12),
+                _settingField(_s('settingsPrice1'), _s('settingsPrice1Help'), _price1),
+                _settingField(_s('settingsPrice2'), _s('settingsPrice2Help'), _price2),
+                _settingField(_s('settingsPrice3'), _s('settingsPrice3Help'), _price3),
+                _settingField(_s('settingsPhone'), _s('settingsPhoneHelp'), _supportPhone, keyboard: TextInputType.phone),
+                _settingField(_s('settingsEmail'), _s('settingsEmailHelp'), _supportEmail, keyboard: TextInputType.emailAddress),
+                const SizedBox(height: 4),
+                Text(_s('settingsCashTitle'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Color(0xFF111827))),
+                const SizedBox(height: 6),
+                Text(_s('settingsCashHelp'), style: const TextStyle(color: Color(0xFF344054), fontSize: 15, height: 1.4)),
+                const SizedBox(height: 10),
+                _settingMenu(
+                  label: _s('settingsPort'),
+                  value: _cashPort,
+                  items: <String>[
+                    if (!_cashPorts.contains(_cashPort)) _cashPort,
+                    ..._cashPorts,
+                  ],
+                  onChanged: (value) => setState(() => _cashPort = value),
+                ),
+                if (_cashPort.contains('ttyS3'))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(_s('settingsJuiceWarning'), style: const TextStyle(color: Color(0xFFB42318), fontWeight: FontWeight.w700)),
+                  ),
+                _settingMenu(
+                  label: _s('settingsProtocol'),
+                  value: _cashProtocol,
+                  items: const <String>['modbus', 'mdb232', 'ict', 'auto'],
+                  itemLabel: (value) => switch (value) {
+                    'mdb232' => _s('settingsProtocolMdb'),
+                    'ict' => _s('settingsProtocolIct'),
+                    'auto' => _s('settingsProtocolAuto'),
+                    _ => _s('settingsProtocolModbus'),
+                  },
+                  onChanged: (value) => setState(() => _cashProtocol = value),
+                ),
+                _settingField(_s('settingsBaud'), '', _cashBaudField),
+                _settingField(_s('settingsNote'), '', _cashNoteField),
+                _settingField(_s('settingsDenoms'), _s('settingsDenomsHelp'), _cashDenomsField, keyboard: TextInputType.text),
+                _bigButton(_s('settingsSave'), _busy || !_settingsReady ? null : () => _run('settings', _s('settingsSave'), _persistSettings)),
+                if (_settingsNote != null) ...<Widget>[
+                  const SizedBox(height: 8),
+                  _note(_settingsNote!),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
           _section(isAr ? 'وضع مجاني للتجربة' : 'Free test mode'),
           Container(
             width: double.infinity,
@@ -758,8 +950,8 @@ class _ServicePageState extends State<ServicePage> {
                   ),
                   subtitle: Text(
                     isAr
-                        ? 'لما يتفتح، زر الطلب في الشاشة يجهّز الكوب من غير كاش أو QR.'
-                        : 'When on, the shop order button vends without cash or QR.',
+                        ? 'لما يتفتح، الزبون ياخد الكوب من غير كاش أو QR. لو الماكينة متوصلة، المفتاح ده يتسجل في الداشبورد كمان.'
+                        : 'When on, the customer gets a cup without cash or QR. On a joined machine this switch is saved to the dashboard too.',
                     style: const TextStyle(color: Color(0xFF344054), height: 1.35),
                   ),
                   value: _freeMode,
@@ -996,6 +1188,53 @@ class _ServicePageState extends State<ServicePage> {
       ),
     ),
     ),
+    );
+  }
+
+  static const _cashPorts = <String>['/dev/ttyS4', '/dev/ttyS0', '/dev/ttyS1', '/dev/ttyS2', '/dev/ttyUSB0'];
+
+  Widget _settingField(String label, String help, TextEditingController controller, {TextInputType? keyboard}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: TextField(
+        controller: controller,
+        keyboardType: keyboard ?? TextInputType.number,
+        decoration: InputDecoration(
+          labelText: label,
+          helperText: help.isEmpty ? null : help,
+          helperMaxLines: 3,
+        ),
+      ),
+    );
+  }
+
+  Widget _settingMenu({
+    required String label,
+    required String value,
+    required List<String> items,
+    required ValueChanged<String> onChanged,
+    String Function(String value)? itemLabel,
+  }) {
+    final unique = items.toSet().toList();
+    final selected = unique.contains(value) ? value : unique.first;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: DropdownButtonFormField<String>(
+        value: selected,
+        decoration: InputDecoration(labelText: label),
+        items: <DropdownMenuItem<String>>[
+          for (final item in unique)
+            DropdownMenuItem<String>(
+              value: item,
+              child: Text(itemLabel?.call(item) ?? item),
+            ),
+        ],
+        onChanged: (next) {
+          if (next != null) {
+            onChanged(next);
+          }
+        },
+      ),
     );
   }
 

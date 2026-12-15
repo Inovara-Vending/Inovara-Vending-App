@@ -265,12 +265,16 @@ class KioskScreenStore extends ChangeNotifier {
     var changed = false;
 
     for (final slot in kioskScreenSlots) {
-      final url = _resolveUrl(next, slot, apiBaseUrl);
+      final url = resolveKioskImageUrl(
+        imageUrl: next.imageUrls[slot],
+        imagePath: next.imagePaths[slot],
+        apiBaseUrl: apiBaseUrl,
+      );
       final previousUrl = saved['$slot.url'] ?? '';
       final previousPath = saved[slot] ?? '';
       if (url == null) {
-        if (previousPath.isNotEmpty && File(previousPath).existsSync()) {
-          File(previousPath).deleteSync();
+        if (previousPath.isNotEmpty) {
+          await _dropCachedFile(previousPath);
           changed = true;
         }
         saved.remove(slot);
@@ -284,11 +288,17 @@ class KioskScreenStore extends ChangeNotifier {
       }
       try {
         final response = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 20));
-        if (response.statusCode >= 400) {
-          throw HttpException('HTTP ${response.statusCode}');
+        final type = (response.headers['content-type'] ?? '').toLowerCase();
+        final looksLikeImage = type.isEmpty || type.contains('image') || type.contains('octet-stream');
+        if (response.statusCode >= 400 || response.bodyBytes.length < 32 || !looksLikeImage) {
+          throw HttpException('HTTP ${response.statusCode} $type');
         }
-        final file = File('${folder.path}/$slot${_extension(url, response.headers['content-type'])}');
+        final file = File('${folder.path}/${_cacheFileName(slot, url, type)}');
         await file.writeAsBytes(response.bodyBytes, flush: true);
+        if (previousPath.isNotEmpty && previousPath != file.path) {
+          await _dropCachedFile(previousPath);
+        }
+        _deleteOtherSlotFiles(folder, slot, file.path);
         saved[slot] = file.path;
         saved['$slot.url'] = url;
         _files[slot] = file.path;
@@ -304,23 +314,106 @@ class KioskScreenStore extends ChangeNotifier {
     return changed;
   }
 
-  String? _resolveUrl(KioskScreen next, String slot, String? apiBaseUrl) {
-    final path = next.imagePaths[slot];
-    final base = apiBaseUrl;
-    if (path != null && path.isNotEmpty && base != null && base.isNotEmpty) {
-      final uri = Uri.tryParse(base);
-      if (uri != null && uri.host.isNotEmpty) {
-        final port = uri.hasPort ? ':${uri.port}' : '';
-        final clean = path.replaceFirst(RegExp(r'^/+'), '');
-        return '${uri.scheme}://${uri.host}$port/storage/$clean';
+}
+
+/// Picks the URL the kiosk should download.
+///
+/// The device payload sends the public media URL in `images`. Older payloads
+/// also copied that same absolute URL into `image_paths`. A relative storage
+/// path is joined to the API host; an absolute URL is used as-is.
+String? resolveKioskImageUrl({
+  String? imageUrl,
+  String? imagePath,
+  String? apiBaseUrl,
+}) {
+  final absolute = _absoluteHttp(imageUrl) ?? _absoluteHttp(imagePath);
+  if (absolute != null) {
+    return absolute;
+  }
+  final path = imagePath?.trim() ?? '';
+  final base = apiBaseUrl?.trim() ?? '';
+  if (path.isEmpty || base.isEmpty) {
+    return null;
+  }
+  final uri = Uri.tryParse(base);
+  if (uri == null || uri.host.isEmpty) {
+    return null;
+  }
+  final port = uri.hasPort ? ':${uri.port}' : '';
+  var clean = path.replaceFirst(RegExp(r'^/+'), '');
+  if (clean.startsWith('storage/')) {
+    clean = clean.substring('storage/'.length);
+  }
+  return '${uri.scheme}://${uri.host}$port/storage/$clean';
+}
+
+String? _absoluteHttp(String? value) {
+  final text = value?.trim() ?? '';
+  if (text.isEmpty) {
+    return null;
+  }
+  final uri = Uri.tryParse(text);
+  if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+    return null;
+  }
+  if (uri.scheme != 'http' && uri.scheme != 'https') {
+    return null;
+  }
+  return text;
+}
+
+String _cacheFileName(String slot, String url, String contentType) {
+  final token = _fnv1a(url).toRadixString(16);
+  final segments = Uri.tryParse(url)?.pathSegments.where((part) => part.isNotEmpty).toList() ?? const <String>[];
+  final leaf = segments.isEmpty ? 'image' : segments.last;
+  final safeLeaf = leaf.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+  final ext = _extension(url, contentType);
+  final named = safeLeaf.toLowerCase().endsWith(ext) ? safeLeaf : '$safeLeaf$ext';
+  return '$slot-$token-$named';
+}
+
+void _deleteOtherSlotFiles(Directory folder, String slot, String keepPath) {
+  for (final entity in folder.listSync()) {
+    if (entity is! File || entity.path == keepPath) {
+      continue;
+    }
+    final name = entity.uri.pathSegments.isEmpty ? '' : entity.uri.pathSegments.last;
+    if (name.startsWith('$slot-') || name.startsWith('$slot.')) {
+      try {
+        entity.deleteSync();
+      } on FileSystemException {
+        // The new file is already written.
       }
     }
-    final url = next.imageUrls[slot];
-    if (url == null || url.isEmpty) {
-      return null;
-    }
-    return url;
   }
+}
+
+Future<void> _dropCachedFile(String path) async {
+  if (path.isEmpty) {
+    return;
+  }
+  try {
+    await FileImage(File(path)).evict();
+  } on Object {
+    // The image may never have been decoded.
+  }
+  final file = File(path);
+  if (file.existsSync()) {
+    try {
+      file.deleteSync();
+    } on FileSystemException {
+      // A later sync can replace it.
+    }
+  }
+}
+
+int _fnv1a(String value) {
+  var hash = 0x811C9DC5;
+  for (final unit in value.codeUnits) {
+    hash ^= unit;
+    hash = (hash * 0x01000193) & 0xFFFFFFFF;
+  }
+  return hash;
 }
 
 Map<String, String> _readMap(String? raw) {
@@ -373,7 +466,9 @@ class KioskPhoto extends StatelessWidget {
         if (file != null) {
           return Image.file(
             file,
+            key: ValueKey<String>(file.path),
             fit: fit,
+            gaplessPlayback: true,
             width: double.infinity,
             height: double.infinity,
             errorBuilder: (_, _, _) => Image.asset(asset, fit: fit),

@@ -8,6 +8,7 @@ import 'l10n/kiosk_text.dart';
 import 'machine/orange_protocol.dart';
 import 'machine/serial_link.dart';
 import 'payment/cash_reader.dart';
+import 'payment/free_mode.dart';
 import 'payment/paymob.dart';
 
 class ServicePage extends StatefulWidget {
@@ -31,6 +32,7 @@ class _ServicePageState extends State<ServicePage> {
   final TextEditingController _machineUser = TextEditingController(text: 'machine_demo');
   final TextEditingController _machinePass = TextEditingController(text: 'machine123');
   bool _busy = false;
+  bool _freeMode = false;
   String _banner = 'اضغط فحص المنافذ، بعدين جرب الأوامر. الحالة تحت كل زر.';
 
   static const MethodChannel _cashChannel = MethodChannel('com.inovara.vending/cash');
@@ -40,6 +42,7 @@ class _ServicePageState extends State<ServicePage> {
   @override
   void initState() {
     super.initState();
+    unawaited(_loadFreeMode());
     _logs = link.log.listen((line) {
       if (mounted) {
         setState(() => _pushHistory(line));
@@ -75,13 +78,33 @@ class _ServicePageState extends State<ServicePage> {
     super.dispose();
   }
 
+  Future<void> _loadFreeMode() async {
+    final enabled = await FreeModeStore.load();
+    if (mounted) {
+      setState(() => _freeMode = enabled);
+    }
+  }
+
+  Future<void> _setFreeMode(bool enabled) async {
+    await FreeModeStore.save(enabled);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _freeMode = enabled;
+      _banner = enabled
+          ? 'الوضع المجاني شغّال — الطلب من الشاشة هيطلب الكوب من غير دفع'
+          : 'الوضع المجاني اتقفل — الدفع رجع تاني';
+    });
+  }
+
   String _shortError(Object error) {
     final raw = error.toString();
     final isAr = widget.lang == AppLang.ar;
     if (raw.contains('CERTIFICATE_VERIFY_FAILED') || raw.contains('HandshakeException')) {
       return isAr
-          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.4 أو أحدث.'
-          : 'This tablet rejected the server certificate. Install 3.0.4 or newer.';
+          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.6 أو أحدث.'
+          : 'This tablet rejected the server certificate. Install 3.0.6 or newer.';
     }
     if (raw.contains('SocketException') || raw.contains('Failed host lookup') || raw.contains('Network is unreachable')) {
       return isAr ? 'مفيش نت، أو عنوان الـ API غلط' : 'No network, or the API address is wrong';
@@ -710,6 +733,60 @@ class _ServicePageState extends State<ServicePage> {
             ),
           ),
           const SizedBox(height: 16),
+          _section(isAr ? 'وضع مجاني للتجربة' : 'Free test mode'),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+            decoration: BoxDecoration(
+              color: _freeMode ? const Color(0xFFFFF4D6) : Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: _freeMode ? const Color(0xFFB54708) : const Color(0xFF98A2B3),
+                width: 1.5,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    _freeMode
+                        ? (isAr ? 'مجاني — الدفع متوقف' : 'Free — payment off')
+                        : (isAr ? 'الدفع شغّال' : 'Payment on'),
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: Color(0xFF111827)),
+                  ),
+                  subtitle: Text(
+                    isAr
+                        ? 'لما يتفتح، زر الطلب في الشاشة يجهّز الكوب من غير كاش أو QR.'
+                        : 'When on, the shop order button vends without cash or QR.',
+                    style: const TextStyle(color: Color(0xFF344054), height: 1.35),
+                  ),
+                  value: _freeMode,
+                  onChanged: _busy ? null : _setFreeMode,
+                ),
+                _bigButton(
+                  isAr ? 'اطلب كوب واحد للتجربة' : 'Vend one test cup',
+                  _busy || !_freeMode ? null : () => _send('freeVend', 'طلب مجاني', OrangeCommands.order(1)),
+                ),
+                if (!_freeMode)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      isAr
+                          ? 'فعّل الوضع المجاني الأول عشان زر التجربة يشتغل.'
+                          : 'Turn free mode on to enable the test button.',
+                      style: const TextStyle(color: Color(0xFF667085), fontSize: 14),
+                    ),
+                  ),
+                if (_actionStatus['freeVend'] != null) ...<Widget>[
+                  const SizedBox(height: 8),
+                  _note(_actionStatus['freeVend']!),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
           _section('الاتصال'),
           _bigButton('فحص كل المنافذ تلقائي', _busy ? null : _scanAllPorts),
           const SizedBox(height: 8),

@@ -11,6 +11,7 @@ import 'l10n/kiosk_text.dart';
 import 'machine/orange_protocol.dart';
 import 'machine/serial_link.dart';
 import 'pay_page.dart';
+import 'payment/free_mode.dart';
 import 'payment/paymob.dart';
 import 'service_page.dart';
 
@@ -67,6 +68,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   AppLang _lang = AppLang.ar;
   int _cups = 1;
   bool _fault = false;
+  bool _freeMode = false;
 
   KioskText get t => KioskText(_lang);
   KioskScreen get screen => KioskScreenStore.instance.screen;
@@ -123,12 +125,16 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
     final local = await MachineConfig.load();
     await _cloud.session.load();
     final config = _cloud.mergeConfig(local);
+    final freeMode = await FreeModeStore.load();
     await KioskScreenStore.instance.apply(
       _cloud.session.remoteConfig,
       apiBaseUrl: _cloud.session.apiBaseUrl ?? config.apiBaseUrl,
     );
     if (mounted) {
-      setState(() => _config = config);
+      setState(() {
+        _config = config;
+        _freeMode = freeMode;
+      });
     }
   }
 
@@ -240,6 +246,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   }
 
   Future<void> _openPay() async {
+    if (_freeMode) {
+      await _vendFree();
+      return;
+    }
     final config = _config;
     final amount = config?.priceForCups(_cups) ?? 0;
     final paid = await Navigator.of(context).push<bool>(
@@ -263,6 +273,29 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       _enter(KioskStep.done);
       setState(() => _status = t.paySavedNoCup);
     } else {
+      _enter(KioskStep.shop);
+    }
+  }
+
+  Future<void> _vendFree() async {
+    final cups = _cups.clamp(1, 3);
+    if (!_link.connected) {
+      setState(() => _status = t.paySavedNoCup);
+      _enter(KioskStep.done);
+      return;
+    }
+    try {
+      await _link.send(OrangeCommands.order(cups));
+      unawaited(_cloud.reportSale(cups: cups, amountEgp: 0, method: 'free'));
+      if (!mounted) {
+        return;
+      }
+      _enter(KioskStep.waiting);
+    } on Exception catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _status = error.toString());
       _enter(KioskStep.shop);
     }
   }
@@ -326,7 +359,13 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         if (logo != null) ...<Widget>[
           ClipRRect(
             borderRadius: BorderRadius.circular(16),
-            child: Image.file(logo, height: ui.dp(ui.short ? 48 : 72), fit: BoxFit.contain),
+            child: Image.file(
+              logo,
+              key: ValueKey<String>(logo.path),
+              height: ui.dp(ui.short ? 48 : 72),
+              fit: BoxFit.contain,
+              gaplessPlayback: true,
+            ),
           ),
           SizedBox(height: ui.gap(8)),
         ],
@@ -620,7 +659,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
           boxShadow: const <BoxShadow>[BoxShadow(color: Colors.black38, blurRadius: 18)],
         ),
         clipBehavior: Clip.antiAlias,
-        child: Image.file(hero, fit: BoxFit.cover),
+        child: Image.file(hero, key: ValueKey<String>(hero.path), fit: BoxFit.cover, gaplessPlayback: true),
       );
     }
     return Container(
@@ -678,7 +717,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
   Widget _shop() {
     final config = _config;
     final ui = _ui;
-    final orderLabel = _lang == AppLang.ar ? screen.chooseCupsAr : screen.chooseCupsEn;
+    final orderLabel = _freeMode
+        ? (_lang == AppLang.ar ? 'تجربة مجانية' : 'Free test')
+        : (_lang == AppLang.ar ? screen.chooseCupsAr : screen.chooseCupsEn);
     final imageHeight = (ui.height * (ui.short ? 0.22 : 0.28)).clamp(120.0, 300.0);
     final badge = ui.dp(ui.short ? 72 : 96);
     return Scaffold(
@@ -721,6 +762,29 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                       child: Column(
                         children: <Widget>[
                           _ribbon(_lang == AppLang.ar ? screen.productTitleAr : screen.productTitleEn),
+                          if (_freeMode) ...<Widget>[
+                            SizedBox(height: ui.gap(8)),
+                            Container(
+                              width: double.infinity,
+                              padding: EdgeInsets.symmetric(horizontal: ui.dp(12), vertical: ui.dp(8)),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFF4D6),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: const Color(0xFFB54708), width: 1.5),
+                              ),
+                              child: Text(
+                                _lang == AppLang.ar
+                                    ? 'وضع مجاني للتجربة — الدفع متوقف'
+                                    : 'Free test mode — payment is off',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: const Color(0xFF7A2E0E),
+                                  fontWeight: FontWeight.w800,
+                                  fontSize: ui.dp(14),
+                                ),
+                              ),
+                            ),
+                          ],
                           SizedBox(height: ui.gap(12)),
                           SizedBox(
                             height: imageHeight,
@@ -745,7 +809,9 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                                         padding: const EdgeInsets.all(6),
                                         child: FittedBox(
                                           child: Text(
-                                            t.priceLabel(config?.priceForCups(_cups) ?? 0),
+                                            _freeMode
+                                                ? (_lang == AppLang.ar ? 'مجاني' : 'Free')
+                                                : t.priceLabel(config?.priceForCups(_cups) ?? 0),
                                             textAlign: TextAlign.center,
                                             style: TextStyle(
                                               color: const Color(0xFF3C1518),

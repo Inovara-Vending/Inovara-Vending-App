@@ -1,13 +1,19 @@
 import 'dart:typed_data';
 import 'dart:ui';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:inovara_vending/cloud/kiosk_screen.dart';
 import 'package:inovara_vending/main.dart';
 import 'package:inovara_vending/machine/orange_protocol.dart';
+import 'package:inovara_vending/machine/serial_link.dart';
+import 'package:inovara_vending/service_page.dart';
 import 'package:inovara_vending/payment/cash_reader.dart';
+import 'package:inovara_vending/payment/free_mode.dart';
 import 'package:inovara_vending/payment/paymob.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   testWidgets('Shop opens without vending before payment', (WidgetTester tester) async {
@@ -23,7 +29,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('اضغط للشراء'), findsOneWidget);
-    expect(find.textContaining('3.0.4'), findsOneWidget);
+    expect(find.textContaining('3.0.6'), findsOneWidget);
     await tester.tap(find.text('اضغط للشراء'));
     await tester.pump();
 
@@ -170,6 +176,66 @@ void main() {
     expect(auto.cashProtocolEnum, CashProtocol.modbus);
     expect(ict.cashProtocolEnum.name, 'ict');
     expect(ict.cashDenoms.first, 10);
+  });
+
+  testWidgets('service settings show the free test switch', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await tester.pumpWidget(MaterialApp(home: ServicePage(link: SerialLink())));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('وضع مجاني للتجربة'), findsOneWidget);
+    expect(find.text('الدفع شغّال'), findsOneWidget);
+    expect(find.text('اطلب كوب واحد للتجربة'), findsOneWidget);
+
+    await tester.tap(find.byType(Switch));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('مجاني — الدفع متوقف'), findsOneWidget);
+    expect(await FreeModeStore.load(), isTrue);
+  });
+
+  test('dashboard image URLs are downloaded as-is', () {
+    const api = 'https://vending-api.inovara.net/api/v1/device';
+    const media = 'https://vending-api.inovara.net/storage/42/background.jpg';
+
+    // The live API copies the absolute media URL into image_paths. Prefixing
+    // /storage/ again made every dashboard upload fail to reach the tablet.
+    expect(
+      resolveKioskImageUrl(imageUrl: media, imagePath: media, apiBaseUrl: api),
+      media,
+    );
+    expect(
+      resolveKioskImageUrl(imageUrl: null, imagePath: media, apiBaseUrl: api),
+      media,
+    );
+    expect(
+      resolveKioskImageUrl(imageUrl: null, imagePath: '42/product.png', apiBaseUrl: api),
+      'https://vending-api.inovara.net/storage/42/product.png',
+    );
+    expect(
+      resolveKioskImageUrl(imageUrl: null, imagePath: '/storage/42/logo.webp', apiBaseUrl: api),
+      'https://vending-api.inovara.net/storage/42/logo.webp',
+    );
+    expect(resolveKioskImageUrl(imageUrl: null, imagePath: null, apiBaseUrl: api), isNull);
+
+    final screen = KioskScreen.fromRemote(<String, dynamic>{
+      'images': <String, String>{'background': media},
+      'image_paths': <String, String>{'background': media},
+    });
+    expect(screen.imageUrls['background'], media);
+    expect(screen.imagePaths['product'], isNull);
+  });
+
+  test('free mode stays off until the service switch saves it', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    expect(await FreeModeStore.load(), isFalse);
+    await FreeModeStore.save(true);
+    expect(await FreeModeStore.load(), isTrue);
+    await FreeModeStore.save(false);
+    expect(await FreeModeStore.load(), isFalse);
   });
 
   test('payment arms the MDB232 acceptor with 8N1 enable', () async {

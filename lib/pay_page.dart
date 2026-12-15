@@ -55,6 +55,19 @@ class _PayPageState extends State<PayPage> {
   String? _qrHint;
 
   KioskText get t => KioskText(widget.lang);
+  KioskScreen get screen => KioskScreenStore.instance.screen;
+
+  String _tx(String key, String arabic, String english) => screen.tx(widget.lang, key, arabic, english);
+  String get _lead => _tx('pay_lead', 'أدخل الورق في ماكينة الكاش أو امسح رمز QR', 'Insert cash or scan the QR code');
+  String get _paidLabel => _tx('pay_paid', 'تم الدفع', 'Paid');
+  String get _unpaidLabel => _tx('pay_unpaid', 'غير مدفوع', 'Unpaid');
+  String get _waitLabel => _tx('pay_wait', 'لا تغادر الصفحة أثناء الدفع', 'Do not leave this page during payment');
+  String get _cashLabel => _tx('pay_cash', 'كاش', 'Cash');
+  String get _qrLabel => _tx('pay_qr', 'QR', 'QR');
+  String get _scanLabel => _tx('pay_scan', 'امسح الكود وادفع بفيزا من الموبايل', 'Scan and pay with Visa');
+  String get _insertedLabel => _tx('pay_inserted', 'المبلغ المدخل', 'Inserted');
+  String get _remainingLabel => _tx('pay_remaining', 'المتبقي', 'Remaining');
+  String get _offlineLabel => _tx('pay_offline', 'ماكينة الكاش غير متصلة بالمنفذ', 'Cash acceptor not connected');
 
   @override
   void initState() {
@@ -90,7 +103,7 @@ class _PayPageState extends State<PayPage> {
     }
     setState(() {
       _config = config;
-      _message = t.insertOrScan;
+      _message = _lead;
     });
     final amount = _amount(config);
     if (amount <= 0) {
@@ -127,8 +140,8 @@ class _PayPageState extends State<PayPage> {
     if (!opened) {
       setState(() {
         _cashArmed = false;
-        _cashState = t.cashOffline;
-        _message = '${t.insertOrScan}\n${t.cashOffline}';
+        _cashState = _tx('pay_offline', 'ماكينة الكاش غير متصلة بالمنفذ', 'Cash acceptor not connected');
+        _message = '${_tx('pay_lead', 'أدخل الورق في ماكينة الكاش أو امسح رمز QR', 'Insert cash or scan the QR code')}\n$_cashState';
       });
       return;
     }
@@ -140,7 +153,7 @@ class _PayPageState extends State<PayPage> {
       setState(() {
         _inserted = total;
         _message = t.waitingCash;
-        _cashState = t.cashReady;
+        _cashState = _tx('pay_ready', 'ماكينة الكاش شغالة — أدخل الورق الآن', 'Cash acceptor ready — insert notes now');
       });
       if (total >= amount) {
         _completePaid();
@@ -153,8 +166,8 @@ class _PayPageState extends State<PayPage> {
       if (line.startsWith('cash_armed') || line.startsWith('cash_enabled')) {
         setState(() {
           _cashArmed = true;
-          _cashState = t.cashReady;
-          _message = t.cashReady;
+          _cashState = _tx('pay_ready', 'ماكينة الكاش شغالة — أدخل الورق الآن', 'Cash acceptor ready — insert notes now');
+          _message = _cashState;
         });
       } else if (line.startsWith('cash_accepted')) {
         setState(() => _cashState = t.waitingCash);
@@ -168,8 +181,12 @@ class _PayPageState extends State<PayPage> {
     }
     setState(() {
       _cashArmed = armed;
-      _cashState = armed ? t.cashReady : t.cashOffline;
-      _message = armed ? t.cashReady : '${t.insertOrScan}\n${t.cashOffline}';
+      _cashState = armed
+          ? _tx('pay_ready', 'ماكينة الكاش شغالة — أدخل الورق الآن', 'Cash acceptor ready — insert notes now')
+          : _tx('pay_offline', 'ماكينة الكاش غير متصلة بالمنفذ', 'Cash acceptor not connected');
+      _message = armed
+          ? _cashState
+          : '${_tx('pay_lead', 'أدخل الورق في ماكينة الكاش أو امسح رمز QR', 'Insert cash or scan the QR code')}\n$_cashState';
     });
     if (!armed) {
       unawaited(
@@ -177,7 +194,7 @@ class _PayPageState extends State<PayPage> {
               type: 'cash',
               level: 'warning',
               title: 'Cash acceptor not connected',
-              message: t.cashOffline,
+              message: _tx('pay_offline', 'ماكينة الكاش غير متصلة بالمنفذ', 'Cash acceptor not connected'),
               code: 'CASH_OFFLINE',
             ) ??
             Future<void>.value(),
@@ -210,7 +227,7 @@ class _PayPageState extends State<PayPage> {
             fromBackend: true,
           );
           _qrHint = null;
-          _message = t.waitingQr;
+          _message = _scanLabel;
         });
         _poll = Timer.periodic(const Duration(seconds: 3), (_) => _checkQr());
       } on Exception catch (error) {
@@ -218,7 +235,7 @@ class _PayPageState extends State<PayPage> {
         if (mounted) {
           setState(() {
             _qrHint = detail;
-            _message = t.insertOrScan;
+            _message = _lead;
           });
         }
         unawaited(
@@ -245,7 +262,7 @@ class _PayPageState extends State<PayPage> {
       setState(() {
         _payment = payment;
         _qrHint = null;
-        _message = t.waitingQr;
+        _message = _scanLabel;
       });
       _poll = Timer.periodic(const Duration(seconds: 3), (_) => _checkQr());
     } on Exception catch (error) {
@@ -253,7 +270,7 @@ class _PayPageState extends State<PayPage> {
       if (mounted) {
         setState(() {
           _qrHint = detail;
-          _message = t.insertOrScan;
+          _message = _lead;
         });
       }
       unawaited(
@@ -307,7 +324,7 @@ class _PayPageState extends State<PayPage> {
     }
     setState(() {
       _paid = true;
-      _message = t.paid;
+      _message = _paidLabel;
     });
     final method = (_inserted > 0 && (_payment == null || _inserted >= amountFromConfig))
         ? 'cash'
@@ -428,9 +445,9 @@ class _PayPageState extends State<PayPage> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: <Widget>[
                           Text(
-                            t.priceLabel(amount),
+                            screen.money(widget.lang, amount),
                             style: TextStyle(
-                              color: const Color(0xFF7CFFB2),
+                              color: screen.accent,
                               fontSize: short ? 28 : 40,
                               fontWeight: FontWeight.w900,
                             ),
@@ -439,11 +456,11 @@ class _PayPageState extends State<PayPage> {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                             decoration: BoxDecoration(
-                              color: paidVisual ? const Color(0xFF067647) : const Color(0xFFFFD60A),
+                              color: paidVisual ? const Color(0xFF067647) : screen.priceBadge,
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: Text(
-                              paidVisual ? t.paid : t.unpaid,
+                              paidVisual ? _paidLabel : _unpaidLabel,
                               style: TextStyle(
                                 color: paidVisual ? Colors.white : const Color(0xFF3C1518),
                                 fontWeight: FontWeight.w800,
@@ -456,7 +473,7 @@ class _PayPageState extends State<PayPage> {
                     ),
                     SizedBox(height: short ? 4 : 8),
                     Text(
-                      t.dontLeave,
+                      _waitLabel,
                       textAlign: TextAlign.center,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -491,7 +508,7 @@ class _PayPageState extends State<PayPage> {
                     Padding(
                       padding: EdgeInsets.only(top: short ? 6 : 10),
                       child: Text(
-                        t.insertOrScan,
+                        _lead,
                         textAlign: TextAlign.center,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
@@ -525,7 +542,7 @@ class _PayPageState extends State<PayPage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Text(t.cash, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: Color(0xFFE85D04))),
+          Text(_cashLabel, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: screen.primary)),
           const SizedBox(height: 12),
           SizedBox(
             width: 72,
@@ -538,13 +555,13 @@ class _PayPageState extends State<PayPage> {
             ),
           ),
           const SizedBox(height: 12),
-          Text(t.inserted, style: const TextStyle(fontSize: 14, color: Color(0xFF667085))),
+          Text(_insertedLabel, style: const TextStyle(fontSize: 14, color: Color(0xFF667085))),
           Text(
-            t.priceLabel(_inserted),
+            screen.money(widget.lang, _inserted),
             style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w900, color: Color(0xFFB42318)),
           ),
           const SizedBox(height: 6),
-          Text('${t.remaining}: ${t.priceLabel(remaining)}', style: const TextStyle(fontSize: 15)),
+          Text('$_remainingLabel: ${screen.money(widget.lang, remaining)}', style: const TextStyle(fontSize: 15)),
           const SizedBox(height: 10),
           Icon(
             _cashArmed ? Icons.check_circle : Icons.hourglass_top,
@@ -554,7 +571,7 @@ class _PayPageState extends State<PayPage> {
           const SizedBox(height: 6),
           Text(
             _cashState.isEmpty
-                ? (_cash?.opened == true ? (_cash?.port ?? '') : t.cashOffline)
+                ? (_cash?.opened == true ? (_cash?.port ?? '') : _offlineLabel)
                 : _cashState,
             textAlign: TextAlign.center,
             style: TextStyle(
@@ -578,7 +595,7 @@ class _PayPageState extends State<PayPage> {
       return Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
-          Text(t.qr, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: Color(0xFF1E6FE8))),
+          Text(_qrLabel, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: screen.buy)),
           const SizedBox(height: 16),
           const Icon(Icons.qr_code_2, size: 72, color: Color(0xFF98A2B3)),
           const SizedBox(height: 12),
@@ -592,7 +609,7 @@ class _PayPageState extends State<PayPage> {
     }
     return Column(
       children: <Widget>[
-        Text(t.qr, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: Color(0xFF1E6FE8))),
+        Text(_qrLabel, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, color: screen.buy)),
         const SizedBox(height: 8),
         Expanded(
           child: LayoutBuilder(
@@ -610,7 +627,7 @@ class _PayPageState extends State<PayPage> {
             },
           ),
         ),
-        Text(t.waitingQr, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)),
+        Text(_scanLabel, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)),
       ],
     );
   }

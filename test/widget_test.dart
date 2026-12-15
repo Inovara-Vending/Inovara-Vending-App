@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:inovara_vending/l10n/kiosk_text.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -29,7 +30,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('اضغط للشراء'), findsOneWidget);
-    expect(find.textContaining('3.0.6'), findsOneWidget);
+    expect(find.textContaining('3.0.7'), findsOneWidget);
     await tester.tap(find.text('اضغط للشراء'));
     await tester.pump();
 
@@ -226,6 +227,22 @@ void main() {
     });
     expect(screen.imageUrls['background'], media);
     expect(screen.imagePaths['product'], isNull);
+  });
+
+  test('screen copy and colors come from the machine record', () {
+    final screen = KioskScreen.fromRemote(<String, dynamic>{
+      'pay_lead_ar': 'ادفع بالطريقة اللي تحبها',
+      'currency_ar': 'ج.م',
+      'cup_many_ar': '{count} كوب',
+      'price_badge_color': '#112233',
+      'accent_color': '#ABCDEF',
+    });
+    expect(screen.tx(AppLang.ar, 'pay_lead', 'قديم', 'old'), 'ادفع بالطريقة اللي تحبها');
+    expect(screen.tx(AppLang.en, 'pay_lead', 'قديم', 'old'), 'old');
+    expect(screen.money(AppLang.ar, 25), '25 ج.م');
+    expect(screen.cupsText(AppLang.ar, 3), '3 كوب');
+    expect(screen.priceBadge, const Color(0xFF112233));
+    expect(screen.accent, const Color(0xFFABCDEF));
   });
 
   test('free mode stays off until the service switch saves it', () async {

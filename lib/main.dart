@@ -589,11 +589,14 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                                   ),
                                 ),
                                 SizedBox(height: ui.gap(12)),
-                                _contactPill(Icons.phone, config?.supportPhone ?? '01116392600', t.phone),
-                                SizedBox(height: ui.gap(8)),
-                                _contactPill(Icons.chat, config?.supportPhone ?? '01116392600', t.whatsapp),
-                                SizedBox(height: ui.gap(8)),
-                                _contactPill(Icons.email_outlined, config?.supportEmail ?? 'support@inovara.net', t.email),
+                                if ((config?.supportPhone ?? '').isNotEmpty) ...<Widget>[
+                                  _contactPill(Icons.phone, config!.supportPhone, t.phone),
+                                  SizedBox(height: ui.gap(8)),
+                                  _contactPill(Icons.chat, config.supportPhone, t.whatsapp),
+                                  SizedBox(height: ui.gap(8)),
+                                ],
+                                if ((config?.supportEmail ?? '').isNotEmpty)
+                                  _contactPill(Icons.email_outlined, config!.supportEmail, t.email),
                                 SizedBox(height: ui.gap(16)),
                                 Text(
                                   screen.freshLabel,
@@ -667,10 +670,10 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: const Color(0xFF25D366),
+        color: screen.primary,
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: const Color(0xFF25D366).withValues(alpha: 0.45),
+            color: screen.primary.withValues(alpha: 0.45),
             blurRadius: 28,
             spreadRadius: 6,
           ),
@@ -801,8 +804,8 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                                       child: Container(
                                         width: badge,
                                         height: badge,
-                                        decoration: const BoxDecoration(
-                                          color: Color(0xFFFFD60A),
+                                        decoration: BoxDecoration(
+                                          color: screen.priceBadge,
                                           shape: BoxShape.circle,
                                         ),
                                         alignment: Alignment.center,
@@ -811,7 +814,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                                           child: Text(
                                             _freeMode
                                                 ? (_lang == AppLang.ar ? 'مجاني' : 'Free')
-                                                : t.priceLabel(config?.priceForCups(_cups) ?? 0),
+                                                : screen.money(_lang, config?.priceForCups(_cups) ?? 0),
                                             textAlign: TextAlign.center,
                                             style: TextStyle(
                                               color: const Color(0xFF3C1518),
@@ -879,7 +882,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
                 ),
               ),
               Text(
-                price == null ? t.cupsLabel(count) : t.priceLabel(price),
+                price == null ? screen.cupsText(_lang, count) : screen.money(_lang, price),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(

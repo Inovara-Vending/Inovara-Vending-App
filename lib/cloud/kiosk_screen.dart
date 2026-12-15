@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+
+import '../l10n/kiosk_text.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -44,9 +46,12 @@ class KioskScreen {
     required this.primary,
     required this.buy,
     required this.ribbon,
+    required this.priceBadge,
+    required this.accent,
     required this.shopIdleSeconds,
     required this.imageUrls,
     required this.imagePaths,
+    required this.lines,
   });
 
   final String brandName;
@@ -76,9 +81,33 @@ class KioskScreen {
   final Color primary;
   final Color buy;
   final Color ribbon;
+  final Color priceBadge;
+  final Color accent;
   final int shopIdleSeconds;
   final Map<String, String> imageUrls;
   final Map<String, String> imagePaths;
+  final Map<String, String> lines;
+
+  /// Customer-facing copy stored on the machine screen record.
+  String tx(AppLang lang, String key, String arabic, String english) {
+    final stored = lines[lang == AppLang.ar ? '${key}_ar' : '${key}_en'];
+    if (stored != null && stored.trim().isNotEmpty) {
+      return stored.trim();
+    }
+    return lang == AppLang.ar ? arabic : english;
+  }
+
+  String money(AppLang lang, int amount) {
+    final unit = tx(lang, 'currency', 'جنيه', 'E£');
+    return lang == AppLang.ar ? '$amount $unit' : '$unit $amount';
+  }
+
+  String cupsText(AppLang lang, int count) {
+    if (count == 1) {
+      return tx(lang, 'cup_one', '1 كوب', '1 cup');
+    }
+    return tx(lang, 'cup_many', '{count} أكواب', '{count} cups').replaceAll('{count}', '$count');
+  }
 
   static const fallback = KioskScreen(
     brandName: 'منعش جو',
@@ -108,9 +137,12 @@ class KioskScreen {
     primary: Color(0xFFE85D04),
     buy: Color(0xFF1E6FE8),
     ribbon: Color(0xFF1B8F4A),
+    priceBadge: Color(0xFFFFD60A),
+    accent: Color(0xFF7CFFB2),
     shopIdleSeconds: 90,
     imageUrls: <String, String>{},
     imagePaths: <String, String>{},
+    lines: <String, String>{},
   );
 
   factory KioskScreen.fromRemote(Map<String, dynamic>? json) {
@@ -124,6 +156,13 @@ class KioskScreen {
       }
       return fallbackText;
     }
+
+    final lines = <String, String>{};
+    json.forEach((key, value) {
+      if (value is String && value.trim().isNotEmpty && value.trim() != 'null') {
+        lines[key.toString()] = value.trim();
+      }
+    });
 
     Map<String, String> stringMap(String key) {
       final raw = json[key];
@@ -168,9 +207,12 @@ class KioskScreen {
       primary: _color(json['primary_color'], fallback.primary),
       buy: _color(json['buy_color'], fallback.buy),
       ribbon: _color(json['ribbon_color'], fallback.ribbon),
+      priceBadge: _color(json['price_badge_color'], fallback.priceBadge),
+      accent: _color(json['accent_color'], fallback.accent),
       shopIdleSeconds: idle is num ? idle.toInt().clamp(15, 600) : fallback.shopIdleSeconds,
       imageUrls: stringMap('images'),
       imagePaths: stringMap('image_paths'),
+      lines: lines,
     );
   }
 }

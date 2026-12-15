@@ -177,27 +177,20 @@ class _ServicePageState extends State<ServicePage> {
     await MachineSettingsStore.save(local);
     final cloud = widget.cloud;
     if (cloud != null && cloud.session.isJoined) {
-      try {
-        final saved = await cloud.api.updateConfig(<String, Object?>{
-          'price_egp': p1,
-          'cup_prices': <int>[p1, p2, p3],
-          'support_phone': _supportPhone.text.trim(),
-          'support_email': _supportEmail.text.trim(),
-          'cash_port': _cashPort,
-          'cash_baud': baud,
-          'cash_protocol': _cashProtocol,
-          'cash_note_egp': note,
-          'cash_denoms': local['cashDenoms'],
-          'free_mode': _freeMode,
-        });
-        await cloud.session.saveRemoteConfig(saved);
-        if (mounted) {
-          setState(() => _settingsNote = _s('settingsSavedCloud'));
-        }
-      } on Object catch (error) {
-        if (mounted) {
-          setState(() => _settingsNote = '${_s('settingsSavedCloudFailed')} ${_shortError(error)}');
-        }
+      final uploaded = await cloud.pushConfig(<String, Object?>{
+        'price_egp': p1,
+        'cup_prices': <int>[p1, p2, p3],
+        'support_phone': _supportPhone.text.trim(),
+        'support_email': _supportEmail.text.trim(),
+        'cash_port': _cashPort,
+        'cash_baud': baud,
+        'cash_protocol': _cashProtocol,
+        'cash_note_egp': note,
+        'cash_denoms': local['cashDenoms'],
+        'free_mode': _freeMode,
+      });
+      if (mounted) {
+        setState(() => _settingsNote = _s(uploaded ? 'settingsSavedCloud' : 'settingsSavedQueued'));
       }
       return;
     }
@@ -211,13 +204,10 @@ class _ServicePageState extends State<ServicePage> {
     var banner = enabled ? _s('freeOnLocal') : _s('freeOffLocal');
     final cloud = widget.cloud;
     if (cloud != null && cloud.session.isJoined) {
-      try {
-        final saved = await cloud.api.updateConfig(<String, Object?>{'free_mode': enabled});
-        await cloud.session.saveRemoteConfig(saved);
-        banner = enabled ? _s('freeOnCloud') : _s('freeOffCloud');
-      } on Object catch (error) {
-        banner = '${enabled ? _s('freeOnLocal') : _s('freeOffLocal')} ${_shortError(error)}';
-      }
+      final uploaded = await cloud.pushConfig(<String, Object?>{'free_mode': enabled});
+      banner = uploaded
+          ? (enabled ? _s('freeOnCloud') : _s('freeOffCloud'))
+          : _s('settingsSavedQueued');
     }
     if (!mounted) {
       return;
@@ -233,8 +223,8 @@ class _ServicePageState extends State<ServicePage> {
     final isAr = widget.lang == AppLang.ar;
     if (raw.contains('CERTIFICATE_VERIFY_FAILED') || raw.contains('HandshakeException')) {
       return isAr
-          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.8 أو أحدث.'
-          : 'This tablet rejected the server certificate. Install 3.0.8 or newer.';
+          ? 'الجهاز رفض شهادة الأمان. ثبّت نسخة 3.0.9 أو أحدث.'
+          : 'This tablet rejected the server certificate. Install 3.0.9 or newer.';
     }
     if (raw.contains('SocketException') || raw.contains('Failed host lookup') || raw.contains('Network is unreachable')) {
       return isAr ? 'مفيش نت، أو عنوان الـ API غلط' : 'No network, or the API address is wrong';

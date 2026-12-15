@@ -55,6 +55,7 @@
   "settingsPriceInvalid": "Enter a price above zero for every cup.",
   "settingsSavedCloud": "Saved on this tablet and on the dashboard. The customer screen uses them now.",
   "settingsSavedLocal": "Saved on this tablet only. Join the cloud below so the dashboard can see them.",
+  "settingsSavedQueued": "Saved on this tablet. It will upload to the dashboard when the internet is back.",
   "settingsSavedCloudFailed": "Saved on this tablet, but the cloud rejected the save.",
   "settingsJuiceWarning": "ttyS3 is the juice port. Do not use it for the bill reader.",
   "freeOnCloud": "Free mode is on here and on the dashboard. The customer gets a cup without paying.",

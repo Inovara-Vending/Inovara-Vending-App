@@ -1,7 +1,7 @@
 name: inovara_vending
 description: Inovara juice kiosk for Android tablets.
 publish_to: 'none'
-version: 3.0.8+35
+version: 3.0.9+36
 
 environment:
   sdk: ^3.8.1

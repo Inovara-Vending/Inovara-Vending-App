@@ -36,6 +36,18 @@ class CloudPayment {
   }
 }
 
+class CloudHttpException implements Exception {
+  CloudHttpException(this.statusCode, this.message);
+
+  final int statusCode;
+  final String message;
+
+  bool get retryLater => statusCode == 0 || statusCode == 401 || statusCode >= 500;
+
+  @override
+  String toString() => message;
+}
+
 class CloudApi {
   CloudApi(this.session);
 
@@ -124,7 +136,7 @@ class CloudApi {
     Map<String, Object?>? meta,
   }) async {
     if (!session.isJoined || session.apiBaseUrl == null) {
-      return;
+      throw CloudHttpException(0, 'Not joined');
     }
     final response = await http
         .post(
@@ -143,6 +155,13 @@ class CloudApi {
     if (response.statusCode == 401) {
       await session.clear();
     }
+    if (response.statusCode >= 400) {
+      final body = _decode(response);
+      throw CloudHttpException(
+        response.statusCode,
+        body['message']?.toString() ?? 'Event sync failed (${response.statusCode})',
+      );
+    }
   }
 
   Future<void> reportSale({
@@ -150,9 +169,10 @@ class CloudApi {
     required int amountEgp,
     required String method,
     String? externalReference,
+    String? happenedAt,
   }) async {
     if (!session.isJoined || session.apiBaseUrl == null) {
-      return;
+      throw CloudHttpException(0, 'Not joined');
     }
     final response = await http
         .post(
@@ -163,13 +183,19 @@ class CloudApi {
             'amount_egp': amountEgp,
             'method': method,
             'external_reference': externalReference,
-            'happened_at': DateTime.now().toIso8601String(),
+            'happened_at': happenedAt ?? DateTime.now().toIso8601String(),
           }),
         )
         .timeout(const Duration(seconds: 15));
+    if (response.statusCode == 401) {
+      await session.clear();
+    }
     if (response.statusCode >= 400) {
       final body = _decode(response);
-      throw Exception(body['message']?.toString() ?? 'Sale sync failed');
+      throw CloudHttpException(
+        response.statusCode,
+        body['message']?.toString() ?? 'Sale sync failed (${response.statusCode})',
+      );
     }
   }
 

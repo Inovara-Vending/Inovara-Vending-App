@@ -9,6 +9,7 @@ import 'package:inovara_vending/features/machine/domain/orange_protocol.dart';
 import 'package:inovara_vending/features/machine/data/serial_link.dart';
 import 'package:inovara_vending/features/service/presentation/service_page.dart';
 import 'package:inovara_vending/features/payment/data/cash_reader.dart';
+import 'package:inovara_vending/features/cloud/data/local_outbox.dart';
 import 'package:inovara_vending/features/payment/data/free_mode.dart';
 import 'package:inovara_vending/features/payment/data/paymob.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -36,7 +37,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('اضغط للشراء'), findsOneWidget);
-    expect(find.textContaining('3.0.8'), findsOneWidget);
+    expect(find.textContaining('3.0.9'), findsOneWidget);
     await tester.tap(find.text('اضغط للشراء'));
     await tester.pump();
 
@@ -268,6 +269,33 @@ void main() {
     expect(KioskText(AppLang.en).starting, 'Starting');
     expect(KioskText(AppLang.ar).paid, 'تم الدفع');
     expect(KioskText(AppLang.en).cash, 'Cash');
+  });
+
+  test('offline sales stay queued until they upload', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await LocalOutbox.add(
+      const OutboxJob(
+        id: 'sale-1',
+        kind: OutboxKind.sale,
+        body: <String, dynamic>{
+          'cups': 2,
+          'amount_egp': 50,
+          'method': 'cash',
+          'external_reference': 'sale-1',
+          'happened_at': '2026-12-16T00:00:00.000',
+        },
+      ),
+    );
+    await LocalOutbox.enqueueConfig(<String, dynamic>{'price_egp': 30});
+    await LocalOutbox.enqueueConfig(<String, dynamic>{'free_mode': true});
+    final pending = await LocalOutbox.pending();
+    expect(pending.map((job) => job.id), containsAll(<String>['sale-1', 'config']));
+    expect(pending.firstWhere((job) => job.kind == OutboxKind.config).body['price_egp'], 30);
+    expect(pending.firstWhere((job) => job.kind == OutboxKind.config).body['free_mode'], true);
+    await LocalOutbox.remove('sale-1');
+    final left = await LocalOutbox.pending();
+    expect(left.map((job) => job.kind), [OutboxKind.config]);
   });
 
   test('free mode stays off until the service switch saves it', () async {

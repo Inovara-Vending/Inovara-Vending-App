@@ -6,6 +6,7 @@ import '../../payment/data/paymob.dart';
 import 'cloud_api.dart';
 import 'cloud_session.dart';
 import 'kiosk_screen.dart';
+import 'local_outbox.dart';
 
 /// Keeps the kiosk joined to Inovara SaaS via heartbeat + sale uploads.
 class CloudSync {
@@ -34,6 +35,7 @@ class CloudSync {
       return;
     }
     _heartbeat = Timer.periodic(const Duration(seconds: 45), (_) => ping());
+    await flush();
     await ping();
   }
 
@@ -66,9 +68,70 @@ class CloudSync {
           onConfigApplied?.call();
         }
       }
+      await flush();
     } on Exception {
-      // Offline tablets should keep vending locally.
+      // Offline tablets keep the last saved config and the outbox.
     }
+  }
+
+  /// Uploads queued sales, faults, and setting edits. Stops on the first
+  /// network failure so the same row is retried in order.
+  Future<bool> flush() async {
+    if (!session.isJoined) {
+      return false;
+    }
+    final jobs = await LocalOutbox.pending();
+    for (final job in jobs) {
+      try {
+        await _send(job);
+        await LocalOutbox.remove(job.id);
+      } on CloudHttpException catch (error) {
+        if (error.retryLater) {
+          return false;
+        }
+        await LocalOutbox.remove(job.id);
+      } on Exception {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> _send(OutboxJob job) async {
+    final body = job.body;
+    switch (job.kind) {
+      case OutboxKind.sale:
+        await api.reportSale(
+          cups: (body['cups'] as num?)?.toInt() ?? 1,
+          amountEgp: (body['amount_egp'] as num?)?.toInt() ?? 0,
+          method: body['method']?.toString() ?? 'cash',
+          externalReference: body['external_reference']?.toString(),
+          happenedAt: body['happened_at']?.toString(),
+        );
+      case OutboxKind.event:
+        final meta = body['meta'];
+        await api.reportEvent(
+          type: body['type']?.toString() ?? 'status',
+          level: body['level']?.toString() ?? 'info',
+          title: body['title']?.toString() ?? 'Kiosk',
+          message: body['message']?.toString(),
+          code: body['code']?.toString(),
+          meta: meta is Map ? Map<String, Object?>.from(meta) : null,
+        );
+      case OutboxKind.config:
+        final saved = await api.updateConfig(body);
+        if (saved.isNotEmpty) {
+          await session.saveRemoteConfig(saved);
+          await KioskScreenStore.instance.apply(saved, apiBaseUrl: session.apiBaseUrl);
+          onConfigApplied?.call();
+        }
+    }
+  }
+
+  /// Remembers a settings edit and uploads it when the network is up.
+  Future<bool> pushConfig(Map<String, Object?> fields) async {
+    await LocalOutbox.enqueueConfig(Map<String, dynamic>.from(fields));
+    return flush();
   }
 
   Future<void> reportIssue({
@@ -85,21 +148,24 @@ class CloudSync {
     }
     _lastIssueKey = key;
     _lastIssueAt = now;
-    try {
-      await api.reportEvent(
-        type: type,
-        level: level,
-        title: title,
-        message: message,
-        code: code,
-        meta: <String, Object?>{
-          'port': link.port,
-          'app_version': kioskVersion,
+    await LocalOutbox.add(
+      OutboxJob(
+        id: 'event-$type-$code-${now.microsecondsSinceEpoch}',
+        kind: OutboxKind.event,
+        body: <String, dynamic>{
+          'type': type,
+          'level': level,
+          'title': title,
+          'message': message,
+          'code': code,
+          'meta': <String, Object?>{
+            'port': link.port,
+            'app_version': kioskVersion,
+          },
         },
-      );
-    } on Exception {
-      // The next heartbeat still carries the latest status.
-    }
+      ),
+    );
+    await flush();
   }
 
   Future<void> reportSale({
@@ -108,16 +174,24 @@ class CloudSync {
     required String method,
     String? externalReference,
   }) async {
-    try {
-      await api.reportSale(
-        cups: cups,
-        amountEgp: amountEgp,
-        method: method,
-        externalReference: externalReference,
-      );
-    } on Exception {
-      // Queueing can be added later; don't block vend UX.
-    }
+    final happenedAt = DateTime.now().toIso8601String();
+    final reference = (externalReference != null && externalReference.isNotEmpty)
+        ? externalReference
+        : 'kiosk-${DateTime.now().microsecondsSinceEpoch}';
+    await LocalOutbox.add(
+      OutboxJob(
+        id: reference,
+        kind: OutboxKind.sale,
+        body: <String, dynamic>{
+          'cups': cups,
+          'amount_egp': amountEgp,
+          'method': method,
+          'external_reference': reference,
+          'happened_at': happenedAt,
+        },
+      ),
+    );
+    await flush();
   }
 
   MachineConfig mergeConfig(MachineConfig local) {
